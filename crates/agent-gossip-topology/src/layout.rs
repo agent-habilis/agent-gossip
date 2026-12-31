@@ -7,7 +7,7 @@ use crate::topology::{Link, Path, Topology};
 use crate::widgets::{BOX_ROWS, BOX_SIDES};
 
 /// The border and one empty column, at both sides of a card.
-const CARD_SIDES: i32 = 4;
+pub(crate) const CARD_SIDES: i32 = 4;
 /// The icon before each text, and a space.
 const ICON: i32 = 2;
 /// The columns of the text in a card. The low end is for the status and the progress, which
@@ -43,6 +43,12 @@ pub(crate) struct Card {
 impl Card {
     fn center(&self) -> i32 {
         self.left + self.width / 2
+    }
+
+    /// The cell of the icon of the pane: the last one of the row of the nickname, before the
+    /// padding and the border.
+    pub(crate) fn pane_cell(&self) -> Point {
+        (self.left + self.width - 3, self.top + 1)
     }
 }
 
@@ -461,8 +467,15 @@ struct Slot {
     key: String,
     width: i32,
     is_observer: bool,
-    has_harness: bool,
-    has_model: bool,
+    has: Has,
+}
+
+/// What a card had room for, from the first time that it was known.
+#[derive(Debug, Clone, Copy)]
+struct Has {
+    harness: bool,
+    model: bool,
+    pane: bool,
 }
 
 impl Slot {
@@ -472,21 +485,28 @@ impl Slot {
             key: told.key.clone(),
             width: card_width(topology, peer),
             is_observer: told.is_observer,
-            has_harness: told.harness.is_some(),
-            has_model: told.model.is_some(),
+            has: Has {
+                harness: told.harness.is_some(),
+                model: told.model.is_some(),
+                pane: told.open_pane().is_some(),
+            },
         }
     }
 
-    /// Takes `now` when it knows a role, a harness or a model that had not arrived, and tells
+    /// Takes `now` when it knows a role, a harness, a model or a pane that had not arrived, and tells
     /// whether it did. What had arrived keeps its room, so that it lays out the graph one time.
     fn read_first(&mut self, now: Self) -> bool {
         let is_first = (now.is_observer && !self.is_observer)
-            || (now.has_harness && !self.has_harness)
-            || (now.has_model && !self.has_model);
+            || (now.has.harness && !self.has.harness)
+            || (now.has.model && !self.has.model)
+            || (now.has.pane && !self.has.pane);
         if is_first {
             *self = Self {
-                has_harness: self.has_harness || now.has_harness,
-                has_model: self.has_model || now.has_model,
+                has: Has {
+                    harness: self.has.harness || now.has.harness,
+                    model: self.has.model || now.has.model,
+                    pane: self.has.pane || now.has.pane,
+                },
                 ..now
             };
         }
@@ -494,8 +514,8 @@ impl Slot {
     }
 }
 
-/// Where the cards are. It changes only when a peer comes or goes, when its harness or model is
-/// first known, and with the width of the window, so that the graph holds still.
+/// Where the cards are. It changes only when a peer comes or goes, when its harness, model or pane
+/// is first known, and with the width of the window, so that the graph holds still.
 #[derive(Debug, Clone)]
 pub(crate) struct Placement {
     width: i32,
@@ -778,12 +798,13 @@ fn walk(next_to: &[Vec<usize>], start: usize, (seen, layers): (&mut [bool], &mut
 fn card_width(topology: &Topology, peer: usize) -> i32 {
     let name = topology.name(peer);
     let peer = &topology.peers[peer];
-    let texts = [Some(&name), peer.harness.as_ref(), peer.model.as_ref()];
-    let cells = texts
-        .into_iter()
-        .flatten()
-        .map(|text| width::string_width(text));
-    let cells = i32::try_from(cells.max().unwrap_or(0)).unwrap_or(i32::MAX);
+    let told = [peer.harness.as_ref(), peer.model.as_ref()];
+    let cells = told.into_iter().flatten();
+    let cells = cells.map(|text| width::string_width(text));
+    // The icon of the pane is in the row of the nickname, a space after it.
+    let icon = if peer.open_pane().is_some() { 2 } else { 0 };
+    let named = width::string_width(&name) + icon;
+    let cells = i32::try_from(cells.fold(named, usize::max)).unwrap_or(i32::MAX);
     cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
 }
 
@@ -795,7 +816,7 @@ fn card_height(peer: usize, slot: &Slot) -> i32 {
         // It has no tasks, and so no row for their progress. Its ping has one.
         OBSERVER_HEIGHT + 1
     } else {
-        BARE_HEIGHT + i32::from(slot.has_harness) + i32::from(slot.has_model)
+        BARE_HEIGHT + i32::from(slot.has.harness) + i32::from(slot.has.model)
     }
 }
 

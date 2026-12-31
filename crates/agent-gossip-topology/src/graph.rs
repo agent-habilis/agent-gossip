@@ -2,9 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position, View, Wire};
+use visage_tui::{
+    AlignItems, Animation, Attrs, Border, Color, DivProps, FlexDirection, Position, View, Wire,
+};
 
-use crate::layout::{Card, Label, Layout, Route};
+use crate::layout::{CARD_SIDES, Card, Label, Layout, Route};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Link, Peer, Topology};
 use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
@@ -147,6 +149,8 @@ fn wire(route: &Route, link: &Link, light: Light) -> Wire {
 
 /// The icons of agent-statusline for a peer and its model, and more of the same set.
 pub(crate) const PEER: char = '\u{f167a}';
+/// The pane that a click opens.
+pub(crate) const PANE: char = '\u{f03cc}';
 const OBSERVER: char = '\u{f0208}';
 const HARNESS: char = '\u{f018d}';
 const MODEL: char = '\u{f01a7}';
@@ -201,10 +205,22 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         row(1, vec![icon, flexible(vec![value])])
     };
     let plain = |icon: char, value: &str| line(icon, text(color, value));
-    let nickname = line(
+    let mut nickname = line(
         PEER,
         styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
     );
+    if peer.open_pane().is_some() {
+        let inner = DivProps {
+            flex_direction: FlexDirection::Row,
+            gap: 1,
+            // The whole row, so that the icon is at its right end.
+            width: u16::try_from(card.width - CARD_SIDES).ok(),
+            ..DivProps::default()
+        };
+        let color = if is_dim { Color::BrightBlack } else { color };
+        let icon = styled(color, Attrs::DIM, &PANE.to_string());
+        nickname = View::div(inner, vec![flexible(vec![nickname]), icon]);
+    }
     let mut rows = vec![nickname];
     if peer.is_observer {
         rows.push(plain(OBSERVER, "observer"));

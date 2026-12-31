@@ -65,6 +65,7 @@ pub use self::output_event::{
 pub mod a2a;
 pub(crate) mod cli;
 pub(crate) mod emission;
+mod host_name;
 mod live_task;
 mod live_topology;
 pub(crate) mod mcp;

@@ -57,6 +57,7 @@ mod read_member;
 pub(crate) mod ready_state_file;
 mod reply;
 mod retired_skills;
+mod rex_focus;
 mod run_session;
 mod runtime_lock;
 pub(crate) mod send;

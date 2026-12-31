@@ -110,6 +110,7 @@ dependencies = [
 name = "agent-gossip-topology"
 version = "0.1.0"
 dependencies = [
+ "uuid",
  "visage-tui",
 ]
 

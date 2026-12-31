@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
+use agent_gossip_topology::pane::Pane;
 use agent_gossip_topology::topology::{
     Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
 };
@@ -46,6 +47,8 @@ pub(crate) struct Viewer {
     pub(crate) pubkey: String,
     /// The time of day of `unix` seconds, as the log shows it.
     pub(crate) clock: fn(u64) -> String,
+    /// The host of this screen, when the screen runs in rex and so can show a pane of this host.
+    pub(crate) rex_host: Option<String>,
 }
 
 /// What the daemon answered in one round.
@@ -280,6 +283,13 @@ impl LiveTopology {
             let text = replies.meta["document"][key][field].as_str();
             text.map(clean).filter(|text| !text.is_empty())
         };
+        let pane_of = |key: &str| {
+            let host = self.viewer.rex_host.as_deref()?;
+            let entry = &replies.meta["document"][key];
+            // The text as it came: a cleaned one could name a pane that the peer did not.
+            let block = entry["rex_block"].as_str()?;
+            (entry["host"].as_str()? == host).then(|| Pane::parse(block))?
+        };
         let links = items(&replies.topology["links"]).iter();
         let round_trip = |link| {
             let link: &Value = link;
@@ -293,6 +303,7 @@ impl LiveTopology {
             is_observer: true,
             harness: None,
             model: None,
+            pane: None,
             reports_tasks: true,
             quiet: None,
             ping: None,
@@ -318,6 +329,7 @@ impl LiveTopology {
                 is_observer: member.is_observer,
                 harness: meta(&member.key, "harness"),
                 model: meta(&member.key, "model"),
+                pane: pane_of(&member.key),
                 reports_tasks,
                 quiet,
                 ping,
@@ -830,6 +842,7 @@ mod tests {
             nickname: "observer-1".to_owned(),
             pubkey: ME.to_owned(),
             clock: in_india,
+            rex_host: Some("studio".to_owned()),
         })
     }
 
@@ -1078,6 +1091,36 @@ mod tests {
             tracker.snapshot(&through, &at(2)).links.is_empty(),
             "alice did not answer, but this node reads its own link"
         );
+    }
+
+    #[test]
+    fn a_peer_has_a_pane_only_with_a_block_of_the_host_of_a_screen_in_rex() {
+        let block = "block:01a2c9f8-f045-7d56-b5e6-2755cb699f10";
+        let told = |entry: Value| {
+            let mut replies = replies(&[row("alice", ALICE, "udp")]);
+            replies.meta = json!({"document": {ALICE: entry}});
+            replies
+        };
+        let here = told(json!({"host": "studio", "rex_block": block}));
+        let pane = tracker().snapshot(&here, &at(0)).peers[1].pane;
+        let pane = pane.map(|pane| pane.to_string());
+        assert_eq!(pane.as_deref(), Some(block), "it can be shown here");
+        for entry in [
+            json!({"rex_block": block}),
+            json!({"host": "laptop", "rex_block": block}),
+            json!({"host": "studio"}),
+            json!({"host": "studio", "rex_block": null}),
+            json!({"host": "studio", "rex_block": 1}),
+            json!({"host": "studio", "rex_block": format!("{block}\n")}),
+            json!({"host": "studio", "rex_block": "--server=x"}),
+        ] {
+            let snapshot = tracker().snapshot(&told(entry.clone()), &at(0));
+            assert_eq!(snapshot.peers[1].pane, None, "no pane to show: {entry}");
+        }
+        let mut outside = tracker();
+        outside.viewer.rex_host = None;
+        let snapshot = outside.snapshot(&here, &at(0));
+        assert_eq!(snapshot.peers[1].pane, None, "the screen runs in no rex");
     }
 
     #[test]

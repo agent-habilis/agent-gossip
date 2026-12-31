@@ -14,12 +14,13 @@ use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
 use crate::layout::{Layout, Placement};
+use crate::pane::Pane;
 use crate::panels::{
-    BOX_PADDING, Footer, Kind, PANEL, Room, events_of, footer, gossip_pill, log, log_title, tasks,
-    tasks_of, tasks_title,
+    BOX_PADDING, Footer, Kind, PANEL, Room, Selected, events_of, footer, gossip_pill, log,
+    log_title, tasks, tasks_of, tasks_title,
 };
 use crate::source::Source;
-use crate::topology::Topology;
+use crate::topology::{Peer, Topology};
 use crate::widgets::{HALVES, flexible, half, panel, row};
 
 /// The time between two ticks, as in the agent-gossip plugins.
@@ -71,6 +72,8 @@ struct Shown {
     held: Signal<Option<i32>>,
     /// The mouse moved since the press, so this is no click.
     dragged: Signal<bool>,
+    /// Why the last pane did not show, until the next key.
+    notice: Signal<Option<&'static str>>,
     /// Where the cards are, from one snapshot to the next.
     placement: Rc<RefCell<Option<Placement>>>,
 }
@@ -87,6 +90,7 @@ impl Shown {
             skipped: Signal::new(0),
             held: Signal::new(None),
             dragged: Signal::new(false),
+            notice: Signal::new(None),
             placement: Rc::default(),
         }
     }
@@ -96,6 +100,24 @@ impl Shown {
         let next = self.source.borrow_mut().poll();
         if let Some(topology) = next {
             self.topology.set(Rc::new(topology));
+        }
+        let failed = self.source.borrow_mut().pane_failure();
+        if let Some(why) = failed {
+            self.notice.set(Some(why));
+        }
+    }
+
+    fn open_pane(&self, pane: Pane) {
+        self.source.borrow_mut().open_pane(pane);
+    }
+
+    fn open_selected_pane(&self) {
+        let topology = self.topology.peek();
+        let selected = self.selected.peek();
+        let mut peers = topology.peers.iter();
+        let peer = peers.find(|peer| Some(&peer.key) == selected.as_ref());
+        if let Some(pane) = peer.and_then(Peer::open_pane) {
+            self.open_pane(pane);
         }
     }
 
@@ -113,12 +135,14 @@ impl Shown {
     fn scene(&self, size: Size) -> Scene {
         let topology = self.topology.peek();
         let switches = self.source.borrow().switches();
+        let notice = self.notice.peek();
         let view = Viewpoint {
             top: self.top.peek(),
             selected: self.selected.peek(),
             full: self.full.peek(),
             skipped: self.skipped.peek(),
             switches,
+            notice,
         };
         Scene::new(topology, view, size, &mut self.placement.borrow_mut())
     }
@@ -193,7 +217,11 @@ impl Shown {
             (card.left..card.left + card.width).contains(&column)
                 && (card.top..card.top + card.height).contains(&row)
         });
-        self.set_selected(card.map(|card| card.peer));
+        let on_icon = card.filter(|found| found.pane_cell() == (column, row));
+        match on_icon.and_then(|found| scene.topology.peers[found.peer].open_pane()) {
+            Some(pane) => self.open_pane(pane),
+            None => self.set_selected(card.map(|card| card.peer)),
+        }
     }
 
     fn scroll(&self, size: Size, rows: i32) {
@@ -236,6 +264,7 @@ fn on_event(shown: &Shown, event: &Event, size: Size) -> ControlFlow<()> {
         if key.kind == KeyEventKind::Release {
             return ControlFlow::Continue(());
         }
+        shown.notice.set(None);
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let is_back = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc);
         if is_back && shown.full.peek().is_some() {
@@ -251,6 +280,8 @@ fn on_event(shown: &Shown, event: &Event, size: Size) -> ControlFlow<()> {
         }
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             shown.select_next(size, key.code == KeyCode::BackTab);
+        } else if key.code == KeyCode::Char('o') {
+            shown.open_selected_pane();
         } else if key.code == KeyCode::Char('m') {
             shown.switch();
         } else if let Some(rows) = key_scroll(key.code, window(size, shown.full.peek()).1) {
@@ -310,6 +341,7 @@ struct Viewpoint {
     full: Option<Kind>,
     skipped: i32,
     switches: bool,
+    notice: Option<&'static str>,
 }
 
 /// One state of the gossip, and where all of it goes in a window.
@@ -322,6 +354,7 @@ struct Scene {
     skipped: i32,
     /// Whether the source has another gossip.
     switches: bool,
+    notice: Option<&'static str>,
     /// The rows of the graph that do not fit. It is negative if the window has free rows.
     hidden: i32,
     /// The row of the graph that is the first in the window. A graph that is lower than the window
@@ -342,6 +375,7 @@ impl Scene {
         let hidden = layout.height + i32::from(layout.undrawn > 0) - height;
         Self {
             switches: view.switches,
+            notice: view.notice,
             selected: view.selected.and_then(|key| {
                 let mut peers = topology.peers.iter();
                 peers.position(|peer| peer.key == key)
@@ -420,16 +454,22 @@ impl Scene {
         };
         let hidden = self.hidden_entries(size).unwrap_or(self.hidden);
         let is_full = self.full.is_some();
+        let selected = match self.selected {
+            None => Selected::Nothing,
+            Some(peer) if topology.peers[peer].open_pane().is_some() => Selected::PeerWithPane,
+            Some(_) => Selected::Peer,
+        };
         flexible(vec![
             // Its own box, so that in a low window it is cut and the footer is not.
             flexible(boxes),
             footer(
-                self.selected.is_some(),
+                selected,
                 &Footer {
                     switches: self.switches,
                     columns: size.0,
                     can_scroll: hidden > 0,
                     is_full,
+                    notice: self.notice,
                 },
             ),
         ])
@@ -483,12 +523,14 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
             loop {
                 let topology = shown.topology.get();
                 let switches = shown.source.borrow().switches();
+                let notice = shown.notice.get();
                 let view = Viewpoint {
                     top: shown.top.get(),
                     selected: shown.selected.get(),
                     full: shown.full.get(),
                     skipped: shown.skipped.get(),
                     switches,
+                    notice,
                 };
                 let scene = Scene::new(
                     topology,
@@ -504,7 +546,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::ops::ControlFlow;
     use std::rc::Rc;
@@ -522,6 +564,7 @@ mod tests {
     use crate::graph::PEER;
     use crate::layout::{Card, Label, Layout, Route, label_columns};
     use crate::mock::{self, Mock};
+    use crate::pane::Pane;
     use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
     use crate::topology::{Event as LogEvent, Link, Path, Topology};
@@ -879,7 +922,7 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 33] = [
+    const NO_PLACE: [&str; 34] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
@@ -908,7 +951,8 @@ mod tests {
         "mesh 9@60 peer 8 link 34",
         "mesh 9@80 peer 6 link 18",
         "mesh 9@80 peer 7 link 31",
-        "mock 20@120 peer 3 link 7",
+        "mock 20@120 peer 4 link 7",
+        "mock 20@80 peer 1 link 4",
         "mock 9@120 peer 4 link 7",
         "mock 9@120 peer 7 link 10",
         "mock 9@60 peer 4 link 7",
@@ -2366,6 +2410,139 @@ mod tests {
         assert_eq!(places(&shown, size), after, "a later change moves nothing");
     }
 
+    /// A source that keeps what the screen asks to see, and fails as a test says.
+    #[derive(Default)]
+    struct Panes {
+        asked: Rc<RefCell<Vec<Pane>>>,
+        failure: Rc<Cell<Option<&'static str>>>,
+    }
+
+    impl Source for Panes {
+        fn poll(&mut self) -> Option<Topology> {
+            None
+        }
+
+        fn open_pane(&mut self, pane: Pane) {
+            self.asked.borrow_mut().push(pane);
+        }
+
+        fn pane_failure(&mut self) -> Option<&'static str> {
+            self.failure.take()
+        }
+    }
+
+    /// The column and the row on the screen of a cell of the graph.
+    fn on_screen(shown: &Shown, (column, row): (i32, i32), size: Size) -> (usize, usize) {
+        let offset = shown.scene(size).offset;
+        let at = |cell: i32| usize::try_from(cell).expect("the cell is in the window");
+        (at(column + 2), at(row - offset + 2))
+    }
+
+    fn card_of(shown: &Shown, size: Size, peer: usize) -> Card {
+        let scene = shown.scene(size);
+        let mut cards = scene.layout.cards.into_iter();
+        cards
+            .find(|card| card.peer == peer)
+            .expect("each peer of the mock is placed")
+    }
+
+    #[test]
+    fn a_click_on_the_icon_opens_the_pane_and_one_beside_it_selects() {
+        for width in [60, 80, 120, 200] {
+            let size = (width, 200);
+            let source = Panes::default();
+            let asked = Rc::clone(&source.asked);
+            let shown = Shown::new(mock::at(60, 9), source);
+            let topology = mock::at(60, 9);
+            let card = card_of(&shown, size, 1);
+            let icon = on_screen(&shown, card.pane_cell(), size);
+            let row: Vec<char> = frame(&shown, size)[icon.1].chars().collect();
+            assert_eq!(row[icon.0], '\u{f03cc}', "the icon is where a click counts");
+            assert_eq!(row[icon.0 + 1], ' ', "the padding stays");
+            click(&shown, icon, size);
+            let pane = topology.peers[1]
+                .pane
+                .expect("the mock gives every other agent one");
+            assert_eq!(*asked.borrow(), [pane], "the pane of that card at {width}");
+            assert_eq!(selected_peer(&shown), None, "it asks for the pane instead");
+            for beside in [(icon.0 - 1, icon.1), (icon.0, icon.1 + 1)] {
+                shown.selected.set(None);
+                click(&shown, beside, size);
+                assert_eq!(shown.scene(size).selected, Some(1), "the rest of the card");
+            }
+            assert_eq!(asked.borrow().len(), 1, "no other click asks");
+        }
+    }
+
+    #[test]
+    fn a_peer_with_no_pane_and_an_observer_have_no_icon() {
+        let size = (150, 200);
+        let mut topology = mock::at(60, 3);
+        for peer in &mut topology.peers {
+            peer.pane = None;
+        }
+        topology.peers[1].pane = Pane::parse("block:00000000-0000-7000-8000-000000000001");
+        topology.peers[1].is_observer = true;
+        let source = Panes::default();
+        let asked = Rc::clone(&source.asked);
+        let shown = Shown::new(topology, source);
+        let drawn = frame(&shown, size).join("\n");
+        assert!(!drawn.contains('\u{f03cc}'), "no pane to offer: {drawn}");
+        for peer in [1, 2] {
+            let cell = card_of(&shown, size, peer).pane_cell();
+            click(&shown, on_screen(&shown, cell, size), size);
+            assert_eq!(
+                shown.scene(size).selected,
+                Some(peer),
+                "the cell is the card's"
+            );
+            let footer = footer_of(&shown, size);
+            assert!(!footer.contains("o: open pane"), "{footer}");
+            let pressed = press(&shown, KeyCode::Char('o'), size);
+            assert!(pressed.is_continue(), "the key never quits");
+        }
+        assert!(asked.borrow().is_empty(), "nothing was asked");
+    }
+
+    #[test]
+    fn o_opens_the_pane_of_the_selected_peer_and_the_footer_says_so_only_then() {
+        let size = (150, 60);
+        let source = Panes::default();
+        let asked = Rc::clone(&source.asked);
+        let shown = Shown::new(mock::at(60, 3), source);
+        assert!(
+            !footer_of(&shown, size).contains("open pane"),
+            "none selected"
+        );
+        let pressed = press(&shown, KeyCode::Char('o'), size);
+        assert!(pressed.is_continue(), "the key never quits");
+        assert!(asked.borrow().is_empty(), "o alone has nothing to act on");
+        shown.select(size, 1);
+        let footer = footer_of(&shown, size);
+        assert!(footer.contains("o: open pane"), "{footer}");
+        let pressed = press(&shown, KeyCode::Char('o'), size);
+        assert!(pressed.is_continue(), "the key never quits");
+        assert_eq!(asked.borrow().len(), 1, "1 key press, 1 request");
+        assert_eq!(shown.scene(size).selected, Some(1), "it stays selected");
+    }
+
+    #[test]
+    fn why_a_pane_did_not_show_is_on_the_last_row_until_a_key() {
+        let size = (150, 60);
+        let source = Panes::default();
+        let failure = Rc::clone(&source.failure);
+        let shown = Shown::new(mock::at(60, 3), source);
+        let keys = footer_of(&shown, size);
+        failure.set(Some("the pane is in another rex session"));
+        shown.tick();
+        shown.tick();
+        let footer = footer_of(&shown, size);
+        assert_eq!(footer, "the pane is in another rex session", "it stays");
+        let pressed = press(&shown, KeyCode::Char('j'), size);
+        assert!(pressed.is_continue(), "the key never quits");
+        assert_eq!(footer_of(&shown, size), keys, "a key takes it away");
+    }
+
     /// The mock with a card of each shape: both lines, one of them, and none.
     fn mixed() -> Topology {
         let mut topology = mock::at(60, 9);
@@ -2447,6 +2624,7 @@ mod tests {
             let text = is_wide.then(|| "a model with a long name".to_owned());
             peer.harness.clone_from(&text);
             peer.model = text;
+            peer.pane = None;
         }
         let ends = (0..size).flat_map(|one| (one + 1..size).map(move |two| (one, two)));
         topology.links = ends

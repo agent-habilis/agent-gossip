@@ -5,6 +5,8 @@ mod graph;
 mod layout;
 /// A made-up gossip, as a source of the screen.
 pub mod mock;
+/// The panes that the agents run in.
+pub mod pane;
 mod panels;
 /// The full-screen view.
 pub mod screen;

@@ -10,3 +10,4 @@ names no task id. The answer holds the description of each task, so every member
 can read what all its tasks are about: with no password and no invite, anyone who has the id.
 `agent-gossip topology --mock` shows a made-up gossip.
 The reply of the `gossip_topology` MCP tool holds the command of the view in `live_command`.
+In rex, the card of an agent on the same host has an icon that opens its pane, as `o` does.

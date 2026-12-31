@@ -2,6 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{HashSet, VecDeque};
 use std::{error, fmt};
 
+use crate::pane::Pane;
+
 /// How two peers with a direct connection reach each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Path {
@@ -39,6 +41,8 @@ pub struct Peer {
     pub harness: Option<String>,
     /// The model of its agent.
     pub model: Option<String>,
+    /// The pane of its agent, when this screen can show it.
+    pub pane: Option<Pane>,
     /// The machine that it runs on.
     /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
@@ -47,6 +51,13 @@ pub struct Peer {
     pub quiet: Option<i32>,
     /// The last round trip from the observer to it, in milliseconds. A quiet peer has none.
     pub ping: Option<i32>,
+}
+
+impl Peer {
+    /// The pane that the screen offers to show. An observer runs no agent, so it has none.
+    pub(crate) fn open_pane(&self) -> Option<Pane> {
+        self.pane.filter(|_| !self.is_observer)
+    }
 }
 
 /// A direct connection between two peers, by index. One of the observer carries the messages of
@@ -395,6 +406,7 @@ mod tests {
             nickname: "amber-fox".to_owned(),
             key: key.to_owned(),
             is_observer: false,
+            pane: None,
             harness: None,
             model: None,
             reports_tasks: false,

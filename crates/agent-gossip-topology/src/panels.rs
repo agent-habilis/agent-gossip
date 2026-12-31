@@ -374,21 +374,40 @@ pub(crate) struct Footer {
     pub can_scroll: bool,
     /// One box fills the window.
     pub is_full: bool,
+    /// Why a pane did not show. It takes the place of the keys until the next one.
+    pub notice: Option<&'static str>,
+}
+
+/// What the keys act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Selected {
+    Nothing,
+    Peer,
+    /// A peer whose pane the screen can show.
+    PeerWithPane,
 }
 
 /// The keys that do something now, the way out first.
-pub(crate) fn footer(is_selected: bool, shown: &Footer) -> View {
+pub(crate) fn footer(selected: Selected, shown: &Footer) -> View {
+    let is_selected = selected != Selected::Nothing;
     let Footer {
         switches,
         columns,
         can_scroll,
         is_full,
+        notice,
     } = *shown;
+    if let Some(why) = notice {
+        return bar(View::text(&format!(" {why}")), View::text(""));
+    }
     let mut keys = match (is_full, is_selected) {
         (true, _) => vec!["esc, q: back", "tab: select"],
         (false, true) => vec!["esc: back", "tab: next"],
         (false, false) => vec!["q: quit", "tab: select"],
     };
+    if selected == Selected::PeerWithPane {
+        keys.push("o: open pane");
+    }
     if can_scroll {
         keys.push("j/k: scroll");
     }

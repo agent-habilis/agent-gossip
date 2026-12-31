@@ -1,8 +1,11 @@
 use std::path::Path;
 
+use agent_gossip_topology::pane::Pane;
 use habilis_network::protocol::Nickname;
 use rmcp::model::Implementation;
 use serde::Serialize;
+
+use crate::host_name;
 
 /// What the agent says about itself in the meta channel of a room it joins, so peers and status
 /// lines see what runs behind a nickname. The binary cannot know the model, so only an agent that
@@ -11,6 +14,8 @@ use serde::Serialize;
 pub(crate) struct AgentMeta {
     model: Option<String>,
     harness: Option<String>,
+    /// The rex pane that this server runs in.
+    pane: Option<Pane>,
     arrival: Arrival,
 }
 
@@ -29,6 +34,8 @@ struct MetaEntry<'meta> {
     cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<&'static str>,
+    /// `null` when there is no pane, so that the merge takes out the one of an earlier run.
+    rex_block: Option<String>,
 }
 
 /// Whether a join started the member or found it already in the room.
@@ -49,6 +56,7 @@ impl AgentMeta {
         Self {
             model: non_blank(model),
             harness,
+            pane: own_pane(),
             arrival: Arrival::New,
         }
     }
@@ -67,24 +75,22 @@ impl AgentMeta {
         let cwd = std::env::current_dir()
             .ok()
             .map(|dir| crate::status::home_path_in(&dir, home.as_deref().map(Path::new)));
+        let rex_block = self.pane.map(|pane| pane.to_string());
         let entry = MetaEntry {
             nickname: nickname.as_str(),
             model: self.model.as_deref(),
             harness: self.harness.as_deref(),
-            host: short_hostname(),
+            host: host_name::short(),
             cwd,
             status: (self.arrival == Arrival::New).then_some("idle"),
+            rex_block,
         };
         serde_json::to_value(entry).expect("the entry holds only strings, which always serialize")
     }
 }
 
-/// The host as `hostname -s` prints it: the domain adds nothing a peer on a laptop needs.
-fn short_hostname() -> Option<String> {
-    let uname = rustix::system::uname();
-    let full = uname.nodename().to_string_lossy();
-    let short = full.split('.').next().unwrap_or_default();
-    (!short.is_empty()).then(|| short.to_owned())
+fn own_pane() -> Option<Pane> {
+    Pane::parse(&std::env::var("REX_BLOCK").ok()?)
 }
 
 /// A blank name tells a peer nothing, so the entry leaves the key out.
@@ -96,6 +102,7 @@ fn non_blank(name: Option<String>) -> Option<String> {
 mod tests {
     use std::path::Path;
 
+    use agent_gossip_topology::pane::Pane;
     use habilis_network::protocol::Nickname;
 
     use super::AgentMeta;
@@ -125,6 +132,29 @@ mod tests {
         assert_eq!(
             again["model"], "model-x",
             "a rejoin still reports the model"
+        );
+    }
+
+    #[test]
+    fn each_join_writes_its_pane_or_takes_out_the_old_one() {
+        let nickname: Nickname = "ada".parse().expect("a valid nickname");
+        let block = "block:01a2c9f8-f045-7d56-b5e6-2755cb699f10";
+        let in_rex = AgentMeta {
+            pane: Pane::parse(block),
+            ..AgentMeta::of(None, None)
+        };
+        let entry = in_rex.merge_for(&nickname);
+        assert_eq!(entry["rex_block"], block, "a screen can open it");
+        let outside = AgentMeta {
+            pane: None,
+            ..AgentMeta::of(None, None).again()
+        };
+        let cleared = outside.merge_for(&nickname);
+        assert!(
+            cleared
+                .get("rex_block")
+                .is_some_and(serde_json::Value::is_null),
+            "a null deletes the key in the merge: {cleared}"
         );
     }
 

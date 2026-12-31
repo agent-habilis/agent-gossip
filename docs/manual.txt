@@ -1060,6 +1060,17 @@ COMMANDS
               selection, a click on the title of a box gives it the whole
               window or takes it back, and the wheel and a drag scroll.
 
+              The card of an agent that runs in a rex pane has an icon at
+              the right of its name: a click on it, or `o` with that peer
+              selected, shows the pane. It is there only when the screen
+              runs in rex too, on the same host. The agent-gossip MCP
+              server says its pane in the rex_block field of its meta
+              entry, from REX_BLOCK, on each join; a peer that joined by
+              the command line says none. The screen starts `rex` for it
+              and writes nothing to the gossip. A pane in another rex
+              session, or one that is gone, is not shown, and the last row
+              says why until the next key.
+
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
               meta entry, or as an observer in place of them. The title

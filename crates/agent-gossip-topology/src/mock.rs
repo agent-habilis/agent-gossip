@@ -1,3 +1,4 @@
+use crate::pane::Pane;
 use crate::source::Source;
 use crate::topology::{
     Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState, Topology,
@@ -162,6 +163,10 @@ impl Source for Mock {
     }
 }
 
+fn mock_pane(place: usize) -> Option<Pane> {
+    Pane::parse(&format!("block:00000000-0000-7000-8000-{place:012}"))
+}
+
 pub(crate) fn at(step: i32, size: usize) -> Topology {
     if (LOSS.0..LOSS.1).contains(&step) {
         let mut topology = gossip(LOSS.0 - 1, size);
@@ -186,6 +191,8 @@ fn gossip(step: i32, size: usize) -> Topology {
         is_observer: place == 0,
         harness: optional(harness),
         model: optional(model),
+        // Every other agent runs in a pane, so that a screen shows both kinds of card.
+        pane: (place % 2 == 1).then(|| mock_pane(place)).flatten(),
         reports_tasks: true,
         quiet: silence(place, step),
         ping: None,

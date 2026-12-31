@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use agent_gossip_topology::pane::Pane;
 use agent_gossip_topology::source::Source;
 use agent_gossip_topology::topology::Topology;
 use anyhow::{Context as _, Result};
@@ -11,11 +12,13 @@ use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
 
+use super::rex_focus::RexFocus;
 use super::send;
 use crate::a2a::ipc_command::IpcCommand;
 use crate::a2a::poll_read::PollRead;
 use crate::a2a::telemetry_asks::BATCH_MAX;
 use crate::a2a::telemetry_report::TelemetryReport;
+use crate::host_name;
 use crate::live_topology::{LiveTopology, Moment, Replies, Viewer, clock_of, pings_of};
 
 /// How long from one round of questions to the next.
@@ -38,6 +41,8 @@ type Latest = Arc<Mutex<Option<Topology>>>;
 /// The daemon of the screen, asked on a thread of its own: the screen never waits for it.
 pub(super) struct LiveSource {
     latest: Latest,
+    /// `None` when the screen runs outside rex.
+    rex: Option<RexFocus>,
 }
 
 impl Source for LiveSource {
@@ -47,6 +52,16 @@ impl Source for LiveSource {
             .lock()
             .expect("a lock with no code that can panic is not poisoned");
         latest.take()
+    }
+
+    fn open_pane(&mut self, pane: Pane) {
+        if let Some(rex) = &mut self.rex {
+            rex.open(pane);
+        }
+    }
+
+    fn pane_failure(&mut self) -> Option<&'static str> {
+        self.rex.as_mut()?.failure()
     }
 }
 
@@ -65,11 +80,15 @@ impl LiveSource {
         let shared = Arc::clone(&latest);
         let (first_tx, first_rx) = mpsc::channel();
         let runtime = Builder::new_current_thread().enable_all().build()?;
-        std::thread::spawn(move || runtime.block_on(watch(daemon, &shared, &first_tx)));
+        let rex = RexFocus::here();
+        let rex_host = rex.as_ref().and_then(|_| host_name::short());
+        std::thread::spawn(move || {
+            runtime.block_on(watch((daemon, rex_host), &shared, &first_tx));
+        });
         let first = first_rx
             .recv_timeout(FIRST_WAIT)
             .context("the daemon of the screen did not answer")?;
-        Ok((first, Self { latest }))
+        Ok((first, Self { latest, rex }))
     }
 }
 
@@ -86,12 +105,17 @@ struct Watch {
     from: usize,
 }
 
-async fn watch(daemon: Daemon, latest: &Latest, first: &mpsc::Sender<Topology>) {
+async fn watch(
+    (daemon, rex_host): (Daemon, Option<String>),
+    latest: &Latest,
+    first: &mpsc::Sender<Topology>,
+) {
     let viewer = Viewer {
         gossip: daemon.name.clone(),
         nickname: daemon.nickname.as_str().to_owned(),
         pubkey: daemon.pubkey.clone(),
         clock: local_clock,
+        rex_host,
     };
     let mut watch = Watch {
         live: LiveTopology::new(viewer),

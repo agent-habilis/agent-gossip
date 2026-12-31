@@ -1,3 +1,4 @@
+use crate::pane::Pane;
 use crate::topology::Topology;
 
 /// Where the screen gets its snapshots from.
@@ -17,6 +18,14 @@ pub trait Source {
 
     /// A source with more than one gossip goes to the next one, and gives it. The key is `m`.
     fn switch(&mut self) -> Option<Topology> {
+        None
+    }
+
+    /// The user asks to see the pane of an agent. A source with no panes to show does nothing.
+    fn open_pane(&mut self, _pane: Pane) {}
+
+    /// Why an [`Source::open_pane`] showed nothing, one time. The screen asks on each tick.
+    fn pane_failure(&mut self) -> Option<&'static str> {
         None
     }
 }
