@@ -1604,6 +1604,59 @@ mod tests {
     }
 
     #[test]
+    fn the_links_of_the_selected_peer_have_the_color_of_its_card_whatever_their_type() {
+        let size = (120, 120);
+        let shown = shown_at(60);
+        shown.set_selected(Some(0));
+        let buffer = paint(&shown, size);
+        let scene = shown.scene(size);
+        let cell = |column: i32, row: i32| {
+            let at = (row - scene.offset + 2) * size.0 + column + 2;
+            usize::try_from(at).expect("a cell")
+        };
+        let card = scene.layout.cards.iter().find(|card| card.peer == 0);
+        let card = card.expect("the selected peer has a card");
+        let selected = buffer.fg[cell(card.left, card.top)];
+        let is_in_a_card = |column: i32, row: i32| {
+            scene.layout.cards.iter().any(|peer_card| {
+                (peer_card.left..peer_card.left + peer_card.width).contains(&column)
+                    && (peer_card.top..peer_card.top + peer_card.height).contains(&row)
+            })
+        };
+        // Each cell that a segment of a line goes over, out of the cards.
+        let cells_of = |pair: &[(i32, i32)]| {
+            let ((from, top), (to, bottom)) = (pair[0], pair[1]);
+            let columns = from.min(to)..=from.max(to);
+            columns.flat_map(move |column| {
+                (top.min(bottom)..=top.max(bottom)).map(move |row| (column, row))
+            })
+        };
+        let mut types = BTreeSet::new();
+        for route in &scene.layout.routes {
+            let link = &scene.topology.links[route.link];
+            if link.ends.0 != 0 && link.ends.1 != 0 {
+                continue;
+            }
+            types.insert(link.path.label());
+            let places = route.points.windows(2).flat_map(cells_of);
+            let places = places.filter(|&(column, row)| !is_in_a_card(column, row));
+            for (column, row) in places {
+                let at = cell(column, row);
+                let is_empty = buffer.chars[at].trim().is_empty();
+                assert!(
+                    is_empty || buffer.fg[at] == selected,
+                    "{column},{row} of {route:?}"
+                );
+            }
+        }
+        assert_eq!(
+            types.len(),
+            3,
+            "the mock has a link of 3 types here: {types:?}"
+        );
+    }
+
+    #[test]
     fn a_card_has_one_empty_column_at_each_side_and_no_empty_row() {
         let size = (120, 200);
         let mut topology = mock::at(60, 9);

@@ -6,7 +6,7 @@ use visage_tui::{AlignItems, Animation, Attrs, Border, Color, DivProps, Position
 
 use crate::layout::{Card, Label, Layout, Route};
 use crate::panels::{SIDES, dots};
-use crate::topology::{Link, Path, Peer, Topology};
+use crate::topology::{Link, Peer, Topology};
 use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
@@ -92,14 +92,6 @@ fn at((column, row): (i32, i32), view: View) -> View {
     View::div(props, vec![view])
 }
 
-fn path_color(path: Path) -> Color {
-    match path {
-        Path::Udp => Color::Green,
-        Path::Webrtc => Color::Cyan,
-        Path::Relay | Path::UdpRelay => Color::Yellow,
-    }
-}
-
 /// How a line looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Light {
@@ -113,17 +105,15 @@ enum Light {
 
 /// The name of the path, in a box on its line, with the color of the line.
 fn link_label(label: Label, link: &Link) -> View {
-    let path = link.path;
-    let color = path_color(path);
     let first = label.left;
     let joint = if label.is_flat {
         Joint::Sides
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let style = (color, Attrs::NONE);
-    let name = (color, Attrs::NONE, path.label());
-    let boxed = name_box(style, (color, LINK), name, joint);
+    let style = (SELECTED, Attrs::NONE);
+    let name = (SELECTED, Attrs::NONE, link.path.label());
+    let boxed = name_box(style, (SELECTED, LINK), name, joint);
     at((first, label.row - BOX_ROWS / 2), boxed)
 }
 
@@ -135,7 +125,8 @@ fn wire(route: &Route, link: &Link, light: Light) -> Wire {
     }
     let (color, dots) = match light {
         Light::Plain => (Color::BrightBlack, Color::White),
-        Light::Color => (path_color(link.path), path_color(link.path)),
+        // One color with the card of the peer, so that the card and its links read as one.
+        Light::Color => (SELECTED, SELECTED),
         Light::Dim => (Color::BrightBlack, Color::BrightBlack),
     };
     let sender = link.sender.filter(|_| light != Light::Dim);
