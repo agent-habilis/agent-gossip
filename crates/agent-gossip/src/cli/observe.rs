@@ -8,7 +8,7 @@ use tokio::process::Command;
 
 use super::live_source::{Daemon, LiveSource};
 use super::local_gossip::LocalGossip;
-use super::{join, password_flag, session};
+use super::{join, live_command, password_flag, session};
 
 /// The start of the nickname of a screen, so that the others see what it is.
 const NICKNAME_PREFIX: &str = "observer-";
@@ -71,7 +71,7 @@ fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
 fn commands<'local>(gossips: impl IntoIterator<Item = &'local LocalGossip>) -> String {
     let lines = gossips.into_iter().map(|gossip| {
         let name = gossip.name.as_deref().unwrap_or("?");
-        format!("  agent-gossip topology {}  # {name}", gossip.mesh)
+        format!("  {}  # {name}", live_command::of(&gossip.mesh))
     });
     let lines: Vec<String> = lines.collect();
     lines.join("\n")

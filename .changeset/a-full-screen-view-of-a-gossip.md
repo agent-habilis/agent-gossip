@@ -9,3 +9,4 @@ and the tasks between them. For the tasks, a peer answers a read of what it is a
 names no task id. The answer holds the description of each task, so every member of a gossip
 can read what all its tasks are about: with no password and no invite, anyone who has the id.
 `agent-gossip topology --mock` shows a made-up gossip.
+The reply of the `gossip_topology` MCP tool holds the command of the view in `live_command`.

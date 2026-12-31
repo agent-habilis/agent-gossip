@@ -33,6 +33,7 @@ mod join;
 mod jsonc_scan;
 mod jsonc_text;
 mod leftovers;
+pub(crate) mod live_command;
 mod live_source;
 mod local_gossip;
 mod mcp_entry;

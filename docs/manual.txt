@@ -1023,7 +1023,8 @@ COMMANDS
               With --draw, print a text drawing instead: one box per peer, the
               path of each peer on its edge, and the links between the other
               peers. Warnings go to stderr, one `warning:` line each. The
-              gossip_topology MCP tool draws the same.
+              gossip_topology MCP tool draws the same. Its reply also holds
+              live_command, the command of the full-screen view below.
 
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.

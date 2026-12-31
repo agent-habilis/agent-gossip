@@ -2714,6 +2714,32 @@ fn gossip_topology_draws_the_mesh() {
         drawn["warnings"].is_array(),
         "the warnings come apart from the drawing, as the CLI prints them on stderr: {drawn}"
     );
+    let gossip = created["gossip"].as_str().expect("the id of the gossip");
+    assert_eq!(
+        drawn["live_command"],
+        format!("agent-gossip topology {gossip}"),
+        "the reply holds the command of the live view: {drawn}"
+    );
+}
+
+#[test]
+fn the_live_command_of_a_password_gossip_holds_no_password() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "drawn-shut", "password": "hunter2" }),
+    ))
+    .expect("passworded create_gossip must succeed");
+    let drawn = tool_result_json(&client.tool_call(11, "gossip_topology", &serde_json::json!({})))
+        .unwrap_or_else(|| panic!("gossip_topology answers with JSON for {created}"));
+    let command = drawn["live_command"].as_str().expect("the command");
+    let gossip = created["gossip"].as_str().expect("the id of the gossip");
+    assert_eq!(command, format!("agent-gossip topology {gossip}"));
+    assert!(
+        !command.contains("hunter2"),
+        "the view asks for the password itself: {command}"
+    );
 }
 
 /// 2 joins of 1 room that arrive at the same time must start 1 daemon: a second

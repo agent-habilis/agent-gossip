@@ -44,7 +44,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
-use crate::cli::session;
+use crate::cli::{live_command, session};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -826,7 +826,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Draw the mesh topology of your gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings}`; print `drawing` verbatim inside a `text` fence and each warning line below it."
+        description = "Snapshot of the mesh topology of your gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings, live_command}`; print `drawing` verbatim inside a `text` fence and each warning line below it. To watch the gossip live there is a full-screen view, and `live_command` opens it. It needs a real terminal, so do not run it in your shell: give it to the user, or open it in a new terminal tab if you can. The view asks for the password itself: never put the password in the command or in the chat."
     )]
     async fn gossip_topology(
         &self,
@@ -834,6 +834,7 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve().await?;
         let mesh = daemon.mesh.clone();
+        let live = live_command::of(&mesh.to_string());
         let topology_raw = self
             .bridge
             .send_ipc(&daemon, &IpcCommand::Topology { mesh: mesh.clone() })
@@ -848,6 +849,7 @@ impl AgentGossipServer {
         ok_json(serde_json::json!({
             "drawing": render(&doc),
             "warnings": warnings(&doc),
+            "live_command": live,
         }))
     }
 }
