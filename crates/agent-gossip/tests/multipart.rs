@@ -135,6 +135,37 @@ mod shard_repair {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shard_of_a_private_message_goes_to_nobody_but_its_addressee() {
+        let alice = InProcNode::create("mp-priv").await;
+        let mut bob = InProcNode::join(&alice.mesh, "mp-priv-bob").await;
+        let carol = InProcNode::join(&alice.mesh, "mp-priv-carol").await;
+        common::warm_up(&alice, &mut [&mut bob]).await;
+        let big = "0123456789".repeat(2 * 1024);
+        let id = alice.message(&bob.nickname, &big).await;
+        assert!(
+            bob.wait_body(&big, BIG_BODY_TIMEOUT).await,
+            "big body arrived"
+        );
+        carol.await_peer_card(&alice.nickname).await;
+        let params = serde_json::json!({
+            "group": id.as_str(), "held": 0, "total": 64, "missing": [[0, 63]],
+        });
+
+        ask_without_reply(&carol, &alice.nickname, params.clone()).await;
+        assert_eq!(
+            settled_resent(&alice).await,
+            0,
+            "a third peer got a shard of a private message"
+        );
+        // The premise: the same ask finds the group when the addressee sends it.
+        ask_without_reply(&bob, &alice.nickname, params).await;
+        assert!(
+            shards_resent_by(&alice, 1).await >= 1,
+            "the group is not cached under the id of the message"
+        );
+    }
+
     /// A big group's heal path is the `shard/repair` ask: the author caches its outbound shard
     /// frames and sends the ones that a receiver names as missing to that receiver only. The ask
     /// gets no reply. The proof is the count of frames that the author re-sent, which no other
