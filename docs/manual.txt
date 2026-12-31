@@ -1090,11 +1090,11 @@ COMMANDS
               this machine. A peer that shows up in the first 10 seconds
               counts as one that was there before. A task that only one
               of its parties tells of, while the other answers, makes no
-              line, and one member adds 8 such lines a round at most.
-              A task that ended here does not come back. A task with a
-              party that left has no row, and the log tells how it
-              ended. When the daemon does
-              not answer, the screen says for how long. A card keeps its
+              line. A round adds 8 task lines that name one member at
+              most. A task that ended here does not come back. A task
+              with a party that left has no row, and the log tells how
+              it ended. When the daemon does not answer, the screen says
+              for how long. A card keeps its
               place until a peer comes or goes, or the window changes
               its width.
 

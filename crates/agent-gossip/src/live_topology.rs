@@ -22,8 +22,8 @@ const TASKS_SHOWN: usize = 256;
 /// ago goes first.
 const TASKS_SEEN: usize = 1024;
 
-/// The task lines of one round that rest on the word of one member, so that it cannot fill the
-/// log. The rest are dropped.
+/// The task lines of one round that name one member, so that no member and no pair of them can
+/// fill the log. The rest are dropped.
 const TELLER_LINES: usize = 8;
 
 /// The members that are followed, past which the rest are left out. A gossip is far below it.
@@ -140,8 +140,8 @@ pub(crate) struct LiveTopology {
     members: Vec<Member>,
     log: VecDeque<Line>,
     tasks_seen: HashMap<LiveTask, Seen>,
-    /// The task lines of this round per member that alone told of them. It is cleared each round,
-    /// so the roster bounds it.
+    /// The task lines of this round per member that they name. It is cleared each round, so the
+    /// roster bounds it.
     lines_of: HashMap<String, usize>,
     /// The path of each link of the last round, and who told it. A link is between two members,
     /// so `MEMBERS` bounds it.
@@ -378,24 +378,29 @@ impl LiveTopology {
     fn log_task(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) -> i64 {
         let (started, line) = self.follow_task(key, task, moment);
         if let Some(line) = line
-            && self.has_room(task.teller)
+            && self.has_room(key)
         {
             self.note(line);
         }
         started
     }
 
-    /// Count a task line, and say whether it is within the share of who alone told of the task.
-    fn has_room(&mut self, teller: Option<&str>) -> bool {
-        teller.is_none_or(|teller| {
-            let lines = self.lines_of.entry(teller.to_owned()).or_insert(0);
-            *lines += 1;
-            *lines <= TELLER_LINES
-        })
+    /// Count a task line against its 2 parties, and say whether both have room for it. Who told
+    /// it says nothing: 2 members can tell the same invented tasks of each other.
+    fn has_room(&mut self, key: &LiveTask) -> bool {
+        let parties = [&key.sender, &key.worker];
+        let lines = |of: &String| self.lines_of.get(of).copied().unwrap_or_default();
+        if parties.iter().any(|of| lines(of) >= TELLER_LINES) {
+            return false;
+        }
+        for of in parties {
+            *self.lines_of.entry(of.clone()).or_insert(0) += 1;
+        }
+        true
     }
 
     /// Whether 1 member alone tells of a task that the screen has not followed, and the other party
-    /// answered and knows of none. The row shows what the member says, and the log waits for both.
+    /// answered with all its tasks and knows of none. The row shows what the member says, and the log waits for both.
     fn is_denied(&self, key: &LiveTask, teller: Option<&str>, replies: &Replies) -> bool {
         teller.is_some_and(|teller| {
             let other = if teller == key.sender {
@@ -403,7 +408,11 @@ impl LiveTopology {
             } else {
                 &key.sender
             };
-            replies.telemetry.contains_key(other) && !self.tasks_seen.contains_key(key)
+            let has_all = replies
+                .telemetry
+                .get(other)
+                .is_some_and(|report| !report.cut);
+            has_all && !self.tasks_seen.contains_key(key)
         })
     }
 
@@ -933,7 +942,8 @@ mod tests {
                 .into_iter()
                 .map(|peer| json!({"peer": peer, "paths": ["relay"]}))
                 .collect();
-            serde_json::from_value(json!({"tasks": [], "links": links})).expect("a report")
+            serde_json::from_value(json!({"tasks": [], "cut": false, "links": links}))
+                .expect("a report")
         };
         let round = |live: &mut LiveTopology, told: &[(&str, Option<&str>)], edges: Value| {
             let mut replies = replies(&rows);
@@ -1111,7 +1121,7 @@ mod tests {
         let mut replies = replies(&[row("carl", CARL, "udp"), row("dora", DORA, "udp")]);
         let report = |(tasks, paths): (&Value, &[&str]), other: &str| {
             let links = json!([{"peer": other, "paths": paths}]);
-            serde_json::from_value(json!({"tasks": tasks, "links": links}))
+            serde_json::from_value(json!({"tasks": tasks, "cut": false, "links": links}))
                 .expect("a report of this shape is what a daemon sends")
         };
         replies.telemetry = [
@@ -1254,7 +1264,7 @@ mod tests {
         work["state"] = "TASK_STATE_CANCELED".into();
         both.peers = json!({"peers": [row("carl", CARL, "udp")]});
         both.telemetry.remove(DORA);
-        let carl = json!({"tasks": [work], "links": []});
+        let carl = json!({"tasks": [work], "cut": false, "links": []});
         let carl = serde_json::from_value(carl).expect("a report");
         both.telemetry.insert(CARL.to_owned(), carl);
         let snapshot = tracker.snapshot(&both, &at(25));
@@ -1278,6 +1288,10 @@ mod tests {
         let stale = asked((&json!([]), &[]), (&lost, &[]));
         let snapshot = tracker.snapshot(&stale, &at(90));
         assert!(snapshot.tasks.is_empty(), "{:?}", snapshot.tasks);
+    }
+
+    fn items_of(tasks: &Value) -> &[Value] {
+        tasks.as_array().expect("a list of tasks")
     }
 
     fn invented(count: usize) -> Value {
@@ -1309,6 +1323,44 @@ mod tests {
     }
 
     #[test]
+    fn two_members_that_tell_the_same_tasks_share_one_cap() {
+        let worked: Vec<Value> = items_of(&invented(64))
+            .iter()
+            .map(|task| {
+                let mut worked = told(DORA, "worker", "TASK_STATE_WORKING", 1);
+                worked["digest"] = task["digest"].clone();
+                worked
+            })
+            .collect();
+        let given: Vec<Value> = items_of(&invented(64))
+            .iter()
+            .map(|task| {
+                let mut given = told(CARL, "sender", "TASK_STATE_WORKING", 1);
+                given["digest"] = task["digest"].clone();
+                given
+            })
+            .collect();
+        let replies = asked((&worked.into(), &[]), (&given.into(), &[]));
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let sent = snapshot.log.iter().filter(|event| event.action == "sent");
+        assert_eq!(
+            sent.count(),
+            TELLER_LINES,
+            "they name each other in all of them"
+        );
+    }
+
+    #[test]
+    fn a_cut_report_denies_no_task() {
+        let mut replies = asked((&invented(64), &[]), (&json!([]), &[]));
+        let dora = replies.telemetry.get_mut(DORA).expect("dora answered");
+        dora.cut = true;
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let sent = snapshot.log.iter().filter(|event| event.action == "sent");
+        assert_eq!(sent.count(), TELLER_LINES, "dora can hold each of them");
+    }
+
+    #[test]
     fn the_memory_of_tasks_is_bounded() {
         let mut tracker = tracker();
         let tasks: Vec<Value> = (0..TASKS_SEEN * 10)
@@ -1330,6 +1382,17 @@ mod tests {
         let snapshot = tracker.snapshot(&replies, &at(20));
         assert_eq!(snapshot.tasks.len(), TASKS_SHOWN, "the screen has its cap");
         assert_eq!(tracker.tasks_seen.len(), TASKS_SEEN, "the oldest went");
-        assert_eq!(snapshot.log.len(), LOG_LINES, "and so did the oldest lines");
+        let sent = snapshot.log.iter().filter(|event| event.action == "sent");
+        assert_eq!(sent.count(), TELLER_LINES, "the 2 parties have their share");
+    }
+
+    #[test]
+    fn the_log_is_bounded() {
+        let mut tracker = tracker();
+        let said: Vec<Value> = (0..LOG_LINES * 10)
+            .map(|_| json!({"type": "broadcast", "pubkey": CARL, "author": "carl", "body": "hi"}))
+            .collect();
+        tracker.hear(&said.into());
+        assert_eq!(tracker.log.len(), LOG_LINES, "the oldest lines went");
     }
 }

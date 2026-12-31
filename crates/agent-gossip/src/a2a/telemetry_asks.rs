@@ -99,6 +99,7 @@ async fn answered(
 fn report_of(reply: &Value) -> Option<TelemetryReport> {
     let result = reply.get("result")?;
     let mut report: TelemetryReport = serde_json::from_value(result.clone()).ok()?;
+    report.cut |= report.tasks.len() > TASKS_MAX;
     report.tasks.truncate(TASKS_MAX);
     report.links.truncate(LINKS_MAX);
     // A member writes its own reply, so each field is held to what a daemon of this kind sends.
@@ -106,7 +107,8 @@ fn report_of(reply: &Value) -> Option<TelemetryReport> {
         .tasks
         .retain(|task| telemetry_report::is_digest(&task.digest));
     for task in &mut report.tasks {
-        task.label = status_update_params::clean_label(&task.label).unwrap_or_default();
+        let label = status_update_params::clean_label(&task.label);
+        task.label = status_update_params::label_or_data(label);
     }
     for link in &mut report.links {
         link.paths.truncate(PATH_KINDS);
@@ -120,6 +122,20 @@ mod tests {
     use serde_json::json;
 
     use crate::a2a::tuning::TASK_LABEL_MAX_CHARS;
+
+    #[test]
+    fn a_label_of_control_characters_only_still_describes_the_task() {
+        let task = json!({"digest": "0123456789abcdef0123456789abcdef",
+            "peer": AuthorKey::from([7; 32]), "role": "worker", "state": "TASK_STATE_WORKING",
+            "review": false, "overdue": false, "waiting": "nobody", "percent": null,
+            "age_secs": 1, "label": "\u{1}\u{2}"});
+        let reply = json!({"result": {"tasks": [task], "cut": false, "links": []}});
+        let report = super::report_of(&reply).expect("a reply of this shape");
+        assert_eq!(
+            report.tasks[0].label, "data",
+            "a task always has a description"
+        );
+    }
 
     #[test]
     fn a_report_is_cut_to_what_one_node_would_tell() {
@@ -137,8 +153,9 @@ mod tests {
             task(&good.repeat(2)),
         ];
         let links = json!([{"peer": key, "paths": vec!["udp"; 1000]}]);
-        let report = super::report_of(&json!({"result": {"tasks": tasks, "links": links}}))
-            .expect("a reply of this shape");
+        let report =
+            super::report_of(&json!({"result": {"tasks": tasks, "cut": false, "links": links}}))
+                .expect("a reply of this shape");
         let digests: Vec<&str> = report.tasks.iter().map(|row| row.digest.as_str()).collect();
         assert_eq!(digests, [good], "a digest is 32 hex digits");
         assert_eq!(

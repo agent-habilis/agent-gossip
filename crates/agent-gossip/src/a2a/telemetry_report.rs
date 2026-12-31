@@ -90,6 +90,8 @@ pub(crate) struct LinkReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TelemetryReport {
     pub(crate) tasks: Vec<TaskReport>,
+    /// Whether a task was left out of `tasks`, so that one that is not there can still be one.
+    pub(crate) cut: bool,
     pub(crate) links: Vec<LinkReport>,
 }
 
@@ -206,13 +208,16 @@ fn report(
     // The open ones first, and among equals the newest.
     shown
         .sort_by_key(|(id, record)| (record.phase.is_ended(), Reverse(record.opened), id.as_str()));
+    let held = shown.len();
     shown.truncate(TASKS_MAX);
     let mut room = REPLY_MAX_BYTES;
     let links = fitting(links.into_iter(), &mut room);
     let asked = Asked { mesh, now };
     let rows = shown.into_iter().map(|(id, record)| asked.row(id, record));
+    let told = fitting(rows, &mut room);
     TelemetryReport {
-        tasks: fitting(rows, &mut room),
+        cut: told.len() < held,
+        tasks: told,
         links,
     }
 }
@@ -375,6 +380,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_says_when_a_task_was_left_out() {
+        let now = Instant::now();
+        let held = |count: usize| {
+            let tasks = (0..count).map(|_| (TaskId::random(), record(TaskState::Working, now)));
+            report(&tasks.collect(), Vec::new(), &open_gossip(), now).cut
+        };
+        assert!(!held(TASKS_MAX), "all of them fit");
+        assert!(held(TASKS_MAX + 1), "1 more than a reply holds");
+    }
+
+    #[test]
     fn a_reply_has_a_cap_on_its_tasks_and_its_bytes() {
         let now = Instant::now();
         let mut tasks = HashMap::new();
@@ -390,6 +406,7 @@ mod tests {
         let links = vec![link; LINKS_MAX];
         let reply = report(&tasks, links, &invite_gossip(), now);
         assert!(reply.tasks.len() <= TASKS_MAX, "the count is capped");
+        assert!(reply.cut, "the reply says that tasks are missing");
         assert!(!reply.tasks.is_empty(), "some tasks fit beside the links");
         let bytes = serde_json::to_string(&reply)
             .expect("a report serializes")
