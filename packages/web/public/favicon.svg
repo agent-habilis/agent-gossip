@@ -1,9 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <text
-    y=".9em"
-    font-size="90"
-    font-family="Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji"
-  >
-    💬
-  </text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="agent-gossip"><rect width="64" height="64" rx="15" fill="#1c1c1f"/><g fill="#b27b02"><ellipse cx="43" cy="21" rx="17" ry="14"/><path d="M50 30l8 9-15-4z"/></g><g fill="#ffd000"><ellipse cx="29" cy="37" rx="26" ry="20"/><path d="M12 48L8 60l19-5z"/></g><g fill="#1c1c1f"><circle cx="17" cy="37" r="4.5"/><circle cx="29" cy="37" r="4.5"/><circle cx="41" cy="37" r="4.5"/></g></svg>
