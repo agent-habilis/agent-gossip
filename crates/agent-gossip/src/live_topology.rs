@@ -22,6 +22,10 @@ const TASKS_SHOWN: usize = 256;
 /// ago goes first.
 const TASKS_SEEN: usize = 1024;
 
+/// The task lines of one round that rest on the word of one member, so that it cannot fill the
+/// log. The rest are dropped.
+const TELLER_LINES: usize = 8;
+
 /// The members that are followed, past which the rest are left out. A gossip is far below it.
 const MEMBERS: usize = 512;
 
@@ -134,6 +138,9 @@ pub(crate) struct LiveTopology {
     members: Vec<Member>,
     log: VecDeque<Line>,
     tasks_seen: HashMap<LiveTask, Seen>,
+    /// The task lines of this round per member that alone told of them. It is cleared each round,
+    /// so the roster bounds it.
+    lines_of: HashMap<String, usize>,
     /// The path of each link of the last round, and who told it. A link is between two members,
     /// so `MEMBERS` bounds it.
     paths_seen: HashMap<(String, String), (String, Path)>,
@@ -146,6 +153,7 @@ impl LiveTopology {
             members: Vec::new(),
             log: VecDeque::new(),
             tasks_seen: HashMap::new(),
+            lines_of: HashMap::new(),
             paths_seen: HashMap::new(),
         }
     }
@@ -312,6 +320,7 @@ impl LiveTopology {
     /// The tasks between members: the screen's own node has no agent, so it is a party to none.
     fn tasks(&mut self, replies: &Replies, moment: &Moment) -> Vec<Task> {
         let mut rows = Vec::new();
+        self.lines_of.clear();
         for (key, told) in live_task::merged(&replies.telemetry) {
             let member = |of: &str| self.index_of(of).filter(|index| *index != 0);
             let (Some(sender), Some(worker)) = (member(&key.sender), member(&key.worker)) else {
@@ -327,8 +336,15 @@ impl LiveTopology {
             let news = Told {
                 claim,
                 label: label.as_str(),
+                teller: told.teller,
             };
-            let started = self.follow_task(&key, &news, moment);
+            let started = if self.is_denied(&key, told.teller, replies) {
+                let age = claim.row().age_secs;
+                let elapsed = moment.elapsed.as_secs().cast_signed();
+                elapsed.saturating_sub_unsigned(age)
+            } else {
+                self.log_task(&key, &news, moment)
+            };
             let place = (claim.is_ended(), Reverse(started), key.digest);
             let task = Task {
                 label,
@@ -346,6 +362,39 @@ impl LiveTopology {
         rows.into_iter().map(|(_, task)| task).collect()
     }
 
+    /// Follow one task, log what is new about it, and give when it started.
+    fn log_task(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) -> i64 {
+        let (started, line) = self.follow_task(key, task, moment);
+        if let Some(line) = line
+            && self.has_room(task.teller)
+        {
+            self.note(line);
+        }
+        started
+    }
+
+    /// Count a task line, and say whether it is within the share of who alone told of the task.
+    fn has_room(&mut self, teller: Option<&str>) -> bool {
+        teller.is_none_or(|teller| {
+            let lines = self.lines_of.entry(teller.to_owned()).or_insert(0);
+            *lines += 1;
+            *lines <= TELLER_LINES
+        })
+    }
+
+    /// Whether 1 member alone tells of a task that the screen has not followed, and the other party
+    /// answered and knows of none. The row shows what the member says, and the log waits for both.
+    fn is_denied(&self, key: &LiveTask, teller: Option<&str>, replies: &Replies) -> bool {
+        teller.is_some_and(|teller| {
+            let other = if teller == key.sender {
+                &key.worker
+            } else {
+                &key.sender
+            };
+            replies.telemetry.contains_key(other) && !self.tasks_seen.contains_key(key)
+        })
+    }
+
     /// Whether the task ended in front of this screen. A party forgets an end after a while, and
     /// the other one may never have taken it, so its open claim is all that is left.
     fn has_seen_end(&mut self, key: &LiveTask, moment: &Moment) -> bool {
@@ -353,8 +402,13 @@ impl LiveTopology {
         seen.map(|seen| seen.heard = moment.elapsed).is_some()
     }
 
-    /// Log what is new about one task, and give when it started.
-    fn follow_task(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) -> i64 {
+    /// When one task started, and what is new about it for the log.
+    fn follow_task(
+        &mut self,
+        key: &LiveTask,
+        task: &Told<'_>,
+        moment: &Moment,
+    ) -> (i64, Option<Line>) {
         let claim = task.claim;
         let state = live_task::shown_state(claim);
         let weight = (claim.is_ended(), claim.is_by_worker());
@@ -377,7 +431,7 @@ impl LiveTopology {
                     .then(|| line(&key.sender, &key.worker, EventKind::Task, "sent"));
                 (started, news)
             }
-            Some(seen) if weight < seen.weight => return seen.started,
+            Some(seen) if weight < seen.weight => return (seen.started, None),
             Some(seen) if seen.state == state => (seen.started, None),
             Some(seen) => {
                 let (kind, action) = step_to(state, seen.state);
@@ -396,10 +450,7 @@ impl LiveTopology {
             heard: moment.elapsed,
         };
         self.tasks_seen.insert(key.clone(), seen);
-        if let Some(news) = news {
-            self.note(news);
-        }
-        started
+        (started, news)
     }
 
     fn forget_tasks(&mut self) {
@@ -697,8 +748,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, Viewer, clock_of,
-        pings_of,
+        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, TELLER_LINES, Viewer,
+        clock_of, pings_of,
     };
     use crate::a2a::telemetry_report::TelemetryReport;
 
@@ -1071,7 +1122,9 @@ mod tests {
     fn a_task_shows_its_label_on_the_screen_and_in_the_log() {
         let mut sent = told(DORA, "sender", "TASK_STATE_WORKING", 4);
         sent["label"] = "count the files".into();
-        let replies = asked((&json!([sent]), &["udp"]), (&json!([]), &["udp"]));
+        let mut done = told(CARL, "worker", "TASK_STATE_WORKING", 4);
+        done["label"] = "count the files".into();
+        let replies = asked((&json!([sent]), &["udp"]), (&json!([done]), &["udp"]));
         let mut tracker = tracker();
         let snapshot = tracker.snapshot(&replies, &at(20));
         assert_eq!(
@@ -1159,6 +1212,33 @@ mod tests {
         assert!(snapshot.tasks.is_empty(), "{:?}", snapshot.tasks);
     }
 
+    fn invented(count: usize) -> Value {
+        let tasks = (0..count).map(|index| {
+            let mut task = told(DORA, "sender", "TASK_STATE_WORKING", 1);
+            task["digest"] = format!("{index:032x}").into();
+            task
+        });
+        tasks.collect::<Vec<_>>().into()
+    }
+
+    #[test]
+    fn a_task_that_its_other_party_does_not_tell_makes_no_line() {
+        let replies = asked((&invented(64), &[]), (&json!([]), &[]));
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        assert_eq!(snapshot.tasks.len(), 64, "the rows are drawn");
+        let sent = snapshot.log.iter().filter(|event| event.action == "sent");
+        assert_eq!(sent.count(), 0, "dora answered, and knows of none");
+    }
+
+    #[test]
+    fn one_teller_adds_a_few_task_lines_a_round() {
+        let mut replies = asked((&invented(64), &[]), (&json!([]), &[]));
+        replies.telemetry.remove(DORA);
+        let snapshot = tracker().snapshot(&replies, &at(20));
+        let sent = snapshot.log.iter().filter(|event| event.action == "sent");
+        assert_eq!(sent.count(), TELLER_LINES, "carl cannot push the rest out");
+    }
+
     #[test]
     fn the_memory_of_tasks_is_bounded() {
         let mut tracker = tracker();
@@ -1169,7 +1249,15 @@ mod tests {
                 task
             })
             .collect();
-        let replies = asked((&Value::from(tasks), &[]), (&json!([]), &[]));
+        let worked: Vec<Value> = tasks
+            .iter()
+            .map(|task| {
+                let mut worked = told(CARL, "worker", "TASK_STATE_WORKING", 1);
+                worked["digest"] = task["digest"].clone();
+                worked
+            })
+            .collect();
+        let replies = asked((&Value::from(tasks), &[]), (&Value::from(worked), &[]));
         let snapshot = tracker.snapshot(&replies, &at(20));
         assert_eq!(snapshot.tasks.len(), TASKS_SHOWN, "the screen has its cap");
         assert_eq!(tracker.tasks_seen.len(), TASKS_SEEN, "the oldest went");

@@ -19,6 +19,8 @@ pub(crate) struct LiveTask {
 pub(crate) struct Told<'report> {
     pub(crate) claim: MergedClaim<&'report TaskReport>,
     pub(crate) label: &'report str,
+    /// Who told it, when only one of its two parties did.
+    pub(crate) teller: Option<&'report str>,
 }
 
 /// The tasks in the reports of a round, by the key of who reports.
@@ -50,8 +52,13 @@ pub(crate) fn merged(reports: &HashMap<String, TelemetryReport>) -> BTreeMap<Liv
             .and_modify(|told| {
                 told.claim = told.claim.join(claim);
                 told.label = told.label.max(label);
+                told.teller = told.teller.filter(|first| first == reporter);
             })
-            .or_insert(Told { claim, label });
+            .or_insert(Told {
+                claim,
+                label,
+                teller: Some(reporter),
+            });
     }
     tasks
 }
