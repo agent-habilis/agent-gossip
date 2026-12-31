@@ -53,6 +53,34 @@ impl BrowserCommands {
         }
     }
 
+    /// Broadcast `text` for the person at the page. The answer is the JSON `{id}`, with
+    /// `waits_for_peer` when no peer is there yet and `not_reached` when peers gained nothing.
+    /// The record of the message is not in it: the page has the text, and writing a large one as
+    /// JSON holds the page for long.
+    ///
+    /// # Errors
+    /// The reason why the message was not accepted.
+    pub async fn broadcast(&self, text: &str) -> Result<String, String> {
+        let body = MessageBody::try_new(text).map_err(|error| error.to_string())?;
+        let (response, answer) = oneshot::channel();
+        let request = SessionRequest::Broadcast { body, response };
+        if self.sender.send(request).await.is_err() {
+            return Err("this client has left the gossip".to_owned());
+        }
+        let accepted = answer
+            .await
+            .map_err(|_| "this client left the gossip before it answered".to_owned())?
+            .map_err(|error| error.to_string())?;
+        let mut receipt = serde_json::json!({ "id": accepted.id });
+        if accepted.waits_for_peer {
+            receipt["waits_for_peer"] = true.into();
+        }
+        if !accepted.not_reached.is_empty() {
+            receipt["not_reached"] = serde_json::json!(accepted.not_reached);
+        }
+        Ok(receipt.to_string())
+    }
+
     /// Run 1 command that is already built. It is not written as JSON and read again, which holds
     /// the page for long when the command carries a large body.
     pub(super) async fn dispatch(&self, command: IpcCommand) -> String {

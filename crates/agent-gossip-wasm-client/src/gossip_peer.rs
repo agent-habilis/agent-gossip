@@ -8,7 +8,6 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::broadcast;
 use crate::err::err;
 use crate::parse_nickname::parse_nickname;
 
@@ -188,11 +187,11 @@ impl GossipPeer {
     /// no peer is there, and rejects with the reason when the message was not accepted.
     pub fn broadcast(&self, text: String) -> Promise {
         let commands = self.commands.clone();
-        let line = broadcast::command_line(&self.mesh_id, &text);
         future_to_promise(async move {
-            let answer = commands.run(&line).await;
-            let receipt =
-                broadcast::receipt(&answer).map_err(|reason| JsValue::from_str(&reason))?;
+            let receipt = commands
+                .broadcast(&text)
+                .await
+                .map_err(|reason| JsValue::from_str(&reason))?;
             js_sys::JSON::parse(&receipt)
         })
     }
