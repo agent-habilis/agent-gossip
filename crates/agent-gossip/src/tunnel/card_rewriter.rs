@@ -1,24 +1,15 @@
-//! Rewrite the A2A Agent Card's absolute endpoint URLs to the local bridge
-//! address on the way back to the client.
-//!
-//! Why this exists: each `url` of an Agent Card is absolute. A raw tunnel would
-//! hand a remote client `http://origin-host:9999/…`, which the client then tries
-//! to reach on *its own* network — defeating the bridge. Rewriting each one to
-//! `http://127.0.0.1:LOCAL`, path preserved, makes the client POST back through
-//! the bridge. A card of A2A 1.0 has them in `supportedInterfaces`. A card of
-//! 0.3 has its own `url`, and more of them in `additionalInterfaces`.
-//!
-//! The content alone decides what is rewritten: a card is also the `result` of
-//! a JSON-RPC envelope. The path counts only before that, for a body with no
-//! length: the bridge holds one, and so can rewrite it, only at a path of a
-//! card (`can_be_card` in `answer_plan.rs`).
-
 use serde_json::Value;
 
 /// Parse `body` as JSON and, if it is an Agent Card (or a JSON-RPC envelope
 /// wrapping one), rewrite its endpoint URLs onto `local_base`. Returns the
 /// re-serialized body only when something changed; `None` leaves the original
 /// bytes untouched (not JSON, not a card, or nothing to rewrite).
+///
+/// Each `url` of a card is absolute. A raw tunnel would hand a remote client
+/// `http://origin-host:9999/…`, which the client then tries to reach on *its own*
+/// network, past the bridge. A card of A2A 1.0 has its addresses in
+/// `supportedInterfaces`. A card of 0.3 has its own `url`, and more of them in
+/// `additionalInterfaces`.
 pub(super) fn rewrite_card_body(body: &[u8], local_base: &str) -> Option<Vec<u8>> {
     let mut value: Value = serde_json::from_slice(body).ok()?;
     if rewrite_value(&mut value, local_base) {

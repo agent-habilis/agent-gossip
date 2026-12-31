@@ -579,8 +579,12 @@ async fn an_answer_with_no_body_arrives_on_an_open_connection() {
 
         let request = (request_with(&token, &format!("{method} /")), "\r\n\r\n");
         let answers = ask_on_one_connection(&bridge_for(&shared, &ticket, gate), &[request]).await;
-        if answers[0].is_none() {
-            stuck.push(format!("{method} {status}"));
+        match &answers[0] {
+            Some(head) => assert!(
+                head.starts_with(&format!("HTTP/1.1 {status}")),
+                "the client got another answer than the one of the origin: {head}"
+            ),
+            None => stuck.push(format!("{method} {status}")),
         }
 
         consumer_endpoint.close().await;
@@ -608,7 +612,11 @@ async fn a_card_after_an_answer_with_no_body_is_rewritten() {
         (request_with(&token, "GET /"), "}"),
     ];
     let answers = ask_on_one_connection(&bridge_for(&shared, &ticket, gate), &requests).await;
-    assert!(answers[0].is_some(), "the first answer never came");
+    let first = answers[0].as_deref().unwrap_or_default();
+    assert!(
+        first.starts_with("HTTP/1.1 200"),
+        "the first answer is not the one of the origin: {first}"
+    );
     let second = answers[1].as_deref().unwrap_or_default();
     assert!(
         second.contains("http://127.0.0.1:7777/a2a"),

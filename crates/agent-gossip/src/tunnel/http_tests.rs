@@ -358,14 +358,18 @@ async fn a_101_that_nobody_asked_for_is_an_error() {
 /// The head is with the client already, so only the end of the connection can tell of the break.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_streamed_answer_that_breaks_off_has_no_clean_end() {
-    for frame in [
-        "Content-Length: 40\r\n\r\nhalf",
-        "Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n",
+    for (framing, body) in [
+        ("content-length: 40\r\n", "half"),
+        ("transfer-encoding: chunked\r\n", "4\r\nhalf\r\n"),
     ] {
-        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n{frame}");
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n{framing}\r\n{body}");
         let (origin, _requests) = saying(answer).await;
         with_client(origin, async |mut client, token| {
-            ask(&mut client, &request(token, "GET /", "")).await;
+            let head = ask(&mut client, &request(token, "GET /", "")).await;
+            assert!(
+                head.to_ascii_lowercase().contains(framing),
+                "the client cannot tell that the answer is cut: {head}"
+            );
             let mut rest = Vec::new();
             let end = timeout(STUCK_AFTER, client.read_to_end(&mut rest)).await;
             let _ = end.expect("the origin is gone, and the client still waits");

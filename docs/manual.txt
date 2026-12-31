@@ -713,7 +713,8 @@ COMMANDS
               that closes it early gets no answer. An application/json answer
               goes out only when it is complete if its length is at most
               1 MiB, or if it has no length and the path is the one of an
-              Agent Card. Each other answer goes out at once. Of the protocol
+              Agent Card. An answer with no length goes out as it is once more
+              than 1 MiB of it arrived. Each other answer goes out at once. Of the protocol
               upgrades only WebSocket passes, and CONNECT gets 501. After an
               upgrade the bridge reads nothing, so wait for the 101 before you
               send: a request sent earlier reaches the origin with its token.

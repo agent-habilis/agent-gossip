@@ -11,4 +11,5 @@ changes nothing.
 
 An `ack` with no run still counts, up to the last event that a pull or a watch
 handed out. So a plugin that names no run can confirm too much after a restart:
-run `agent-gossip plug` again.
+run `agent-gossip plug` again. Then load the new plugin in each open session:
+`/reload-plugins` in Claude Code, `/reload` in pi.
