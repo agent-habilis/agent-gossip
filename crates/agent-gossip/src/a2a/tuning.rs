@@ -125,6 +125,16 @@ pub(crate) const COMPLETE_RESEND_FOR: Duration = Duration::from_secs(30);
 
 pub(crate) const UNSENT_COMPLETES_CAP: usize = 32;
 
+/// Whether a split broadcast waits for room before each batch. It stays in one place so that the
+/// send can be measured with and without it.
+pub(crate) const ROOM_GATE: bool = true;
+
+/// How often the queue looks at a body that settles.
+pub(crate) const SETTLE_LOOK: Duration = Duration::from_secs(1);
+
+/// How long the shards of a settled body stay for a peer that joined during the send.
+pub(crate) const SETTLED_CACHE_FOR: Duration = Duration::from_mins(1);
+
 /// Bytes that the broadcasts that wait to be sent may hold. A job holds its plain text and its wire
 /// text, so this is 2 bodies of the largest legal size with no password. A short body counts as one
 /// frame. One broadcast is taken at any size when none waits; past the cap a further one is refused.

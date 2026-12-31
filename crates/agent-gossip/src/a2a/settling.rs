@@ -1,0 +1,173 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use habilis_network::protocol::{AuthorKey, Nickname};
+use n0_future::time::Instant;
+
+/// A peer that gained no shard for this long is named as not reached.
+pub(crate) const NO_PROGRESS: Duration = Duration::from_secs(10);
+
+/// The longest that 1 body settles. A peer can gain 1 shard in each [`NO_PROGRESS`], and the next
+/// split broadcast waits for the last one.
+pub(crate) const LONGEST: Duration = Duration::from_mins(10);
+
+struct Owed {
+    nickname: Nickname,
+    held: u32,
+    moved: Instant,
+}
+
+/// The peers that a split body still has to reach, from its last shard on. It holds no more than
+/// the members that were live then.
+pub(crate) struct Settling {
+    owed: HashMap<AuthorKey, Owed>,
+    not_reached: Vec<Nickname>,
+    since: Instant,
+    /// Whether a peer said that it has the body.
+    taken: bool,
+}
+
+impl Settling {
+    pub(crate) fn new(live: impl IntoIterator<Item = (AuthorKey, Nickname)>, now: Instant) -> Self {
+        let owed = live.into_iter().map(|(key, nickname)| {
+            let owed = Owed {
+                nickname,
+                held: 0,
+                moved: now,
+            };
+            (key, owed)
+        });
+        Self {
+            owed: owed.collect(),
+            not_reached: Vec::new(),
+            since: now,
+            taken: false,
+        }
+    }
+
+    /// What `peer` says it holds. A peer that is not owed the body changes nothing.
+    pub(crate) fn heard(&mut self, peer: &AuthorKey, (held, complete): (u32, bool), now: Instant) {
+        if complete {
+            self.taken |= self.owed.remove(peer).is_some();
+        } else if let Some(owed) = self.owed.get_mut(peer)
+            && held > owed.held
+        {
+            owed.held = held;
+            owed.moved = now;
+        }
+    }
+
+    pub(crate) fn left(&mut self, peer: &AuthorKey) {
+        self.owed.remove(peer);
+    }
+
+    /// Name each peer that stopped to gain.
+    pub(crate) fn expire(&mut self, now: Instant) {
+        let too_long = now.saturating_duration_since(self.since) >= LONGEST;
+        let stopped = self.owed.extract_if(|_, owed| {
+            too_long || now.saturating_duration_since(owed.moved) >= NO_PROGRESS
+        });
+        self.not_reached
+            .extend(stopped.map(|(_, owed)| owed.nickname));
+    }
+
+    pub(crate) fn is_settled(&self) -> bool {
+        self.owed.is_empty()
+    }
+
+    /// Whether any peer has the body, or was named. Without one, every owed peer left.
+    pub(crate) fn has_news(&self) -> bool {
+        self.taken || !self.not_reached.is_empty()
+    }
+
+    pub(crate) fn into_not_reached(self) -> Vec<Nickname> {
+        self.not_reached
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use habilis_network::protocol::{AuthorKey, Nickname};
+    use n0_future::time::Instant;
+
+    use super::{LONGEST, NO_PROGRESS, Settling};
+
+    fn key(byte: u8) -> AuthorKey {
+        AuthorKey::from([byte; 32])
+    }
+
+    fn owed_to(names: &[&str], now: Instant) -> Settling {
+        let live = (1..).zip(names);
+        Settling::new(
+            live.map(|(byte, name)| (key(byte), Nickname::from(*name))),
+            now,
+        )
+    }
+
+    #[test]
+    fn it_settles_when_every_peer_has_the_body() {
+        let now = Instant::now();
+        let mut settling = owed_to(&["one", "two"], now);
+
+        settling.heard(&key(1), (8, true), now);
+        assert!(!settling.is_settled(), "the second is still owed");
+        settling.heard(&key(2), (8, true), now);
+
+        assert!(settling.is_settled(), "nobody is left");
+        assert!(settling.into_not_reached().is_empty(), "nobody is named");
+    }
+
+    #[test]
+    fn a_peer_that_gains_nothing_is_named_and_one_that_gains_is_waited_for() {
+        let now = Instant::now();
+        let mut settling = owed_to(&["frozen", "slow"], now);
+        let half = NO_PROGRESS / 2;
+
+        settling.heard(&key(2), (3, false), now + half);
+        settling.expire(now + NO_PROGRESS);
+        assert!(!settling.is_settled(), "the slow one gained");
+        settling.heard(&key(2), (3, false), now + NO_PROGRESS);
+        settling.expire(now + half + NO_PROGRESS);
+
+        assert!(settling.is_settled(), "the same count twice is no gain");
+        let mut named = settling.into_not_reached();
+        named.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+        assert_eq!(
+            named,
+            [Nickname::from("frozen"), Nickname::from("slow")],
+            "both stopped in the end"
+        );
+    }
+
+    #[test]
+    fn a_peer_that_leaves_is_not_named_and_a_stranger_changes_nothing() {
+        let now = Instant::now();
+        let mut settling = owed_to(&["one"], now);
+
+        settling.heard(&key(9), (8, true), now);
+        assert!(!settling.is_settled(), "a later joiner is owed nothing");
+        assert!(!settling.has_news(), "so its complete is no news");
+        settling.left(&key(1));
+
+        assert!(settling.is_settled(), "a leaver is owed nothing");
+        assert!(!settling.has_news(), "nobody has the body");
+    }
+
+    #[test]
+    fn a_trickle_does_not_hold_the_next_broadcast_for_ever() {
+        let now = Instant::now();
+        let mut settling = owed_to(&["trickle"], now);
+        let step = NO_PROGRESS / 2;
+        let mut at = now;
+        let mut held = 0;
+        while at < now + LONGEST {
+            at += step;
+            held += 1;
+            settling.heard(&key(1), (held, false), at);
+            settling.expire(at);
+        }
+
+        assert!(settling.is_settled(), "the longest wait ended it");
+        assert!(settling.has_news(), "and it is named");
+    }
+}

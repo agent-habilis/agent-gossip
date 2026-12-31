@@ -2250,6 +2250,10 @@ async fn session_send(
         node::send_next_shard(peer, &group, app, state).await;
         return false;
     }
+    if let SessionRequest::Queue(QueueTurn::Settle) = request {
+        app.broadcasts.settle(state, send.out);
+        return false;
+    }
     app.broadcasts.next_batch(state, send).await
 }
 

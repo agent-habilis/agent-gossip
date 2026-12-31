@@ -36,6 +36,7 @@ pub(crate) mod send_outcome;
 pub(crate) mod seq_ledger;
 pub(crate) mod served;
 pub(crate) mod session_request;
+mod settling;
 mod shard_ask;
 mod shard_serves;
 pub(crate) mod state_refusal_reply;

@@ -39,6 +39,8 @@ pub(crate) enum QueueTurn {
     RoomChanged,
     /// The last shard that `peer` asked for is off: the next one is due.
     ServeShard { peer: AuthorKey, group: ShardGroup },
+    /// A look at the body that settles is due.
+    Settle,
 }
 
 /// A typed in-process request from an in-process session to the event

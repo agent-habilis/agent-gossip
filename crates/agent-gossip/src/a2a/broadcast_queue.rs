@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
@@ -8,7 +8,7 @@ use habilis_network::protocol::reassembly::{
     CacheReach, probe_shard, shard_body_budget, split_body,
 };
 use habilis_network::protocol::{
-    Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
+    AuthorKey, Identity, MeshId, MessageBody, MessageId, Nickname, Shard, ShardGroup, reassembly,
 };
 use habilis_network::util::consts::{
     MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL, REASSEMBLY_STALE,
@@ -28,6 +28,8 @@ use crate::a2a::next_macrotask::next_macrotask;
 use crate::a2a::room::RoomWatch;
 use crate::a2a::rpc_error::RpcError;
 use crate::a2a::session_request::{QueueTurn, SessionRequest};
+use crate::a2a::settling::Settling;
+use crate::a2a::shard_ask::ShardAsk;
 use crate::a2a::{ipc_command, status_update_params, tuning};
 use crate::emission;
 use crate::output_event::BroadcastDropReason;
@@ -54,6 +56,21 @@ pub(crate) struct BroadcastQueue {
     room_wait: Option<AbortOnDropHandle<()>>,
     /// When each pass of the last second was taken. At most [`tuning::BROADCAST_PASSES_PER_SECOND`].
     passed: VecDeque<Instant>,
+    /// The split job whose shards are all out, until each peer has it or is named. The next split
+    /// job waits for it.
+    settling: Option<Settle>,
+    /// The group of the last settled job, and when its shards leave the cache. The cache holds 1
+    /// broadcast group, so a later one takes this place.
+    settled: Option<(ShardGroup, Instant)>,
+}
+
+struct Settle {
+    job: Job,
+    /// The record that the caller gets when it is settled.
+    message: Authored,
+    peers: Settling,
+    /// Wakes the loop to look at it.
+    _look: Option<AbortOnDropHandle<()>>,
 }
 
 /// Whether a frame would reach a peer. A node that was meshed stays so when everyone left, and what
@@ -85,6 +102,18 @@ fn ask_for_batch(wake: &mpsc::Sender<SessionRequest>) {
         next_macrotask().await;
         let _ = wake.send(SessionRequest::Queue(QueueTurn::NextBatch)).await;
     });
+}
+
+fn look_at_settling(wake: mpsc::Sender<SessionRequest>) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(n0_future::task::spawn(async move {
+        loop {
+            n0_future::time::sleep(tuning::SETTLE_LOOK).await;
+            let turn = SessionRequest::Queue(QueueTurn::Settle);
+            if wake.send(turn).await.is_err() {
+                break;
+            }
+        }
+    }))
 }
 
 /// Who waits for the record of a broadcast. A caller that went away does not stop the send.
@@ -165,8 +194,6 @@ struct Job {
     caller: Caller,
     charge: usize,
     admitted: Instant,
-    /// The peers that were stalled while a frame of it went out: no more than the members.
-    stalled: Vec<Nickname>,
 }
 
 /// Who still has to hear of a job.
@@ -237,8 +264,9 @@ impl<'caller> SendScope<'caller> {
 
 impl BroadcastQueue {
     fn fits(&self, charge: usize) -> bool {
-        self.jobs.len() < tuning::BROADCAST_QUEUE_JOBS_CAP
-            && (self.jobs.is_empty()
+        let settling = usize::from(self.settling.is_some());
+        self.jobs.len() + settling < tuning::BROADCAST_QUEUE_JOBS_CAP
+            && (self.bytes == 0
                 || self.bytes.saturating_add(charge) <= tuning::BROADCAST_QUEUE_BYTES_CAP)
     }
 
@@ -250,7 +278,13 @@ impl BroadcastQueue {
     /// Ask the loop for the next batch, when one is due and not asked for. Only a turn that could
     /// send asks, so no request circles while the queue waits.
     fn schedule(&mut self) {
-        if self.wake_queued || self.jobs.is_empty() {
+        // A split job behind one that settles has no turn: the look at the settling one has.
+        let held: bool = self.settling.is_some()
+            && !self
+                .jobs
+                .iter()
+                .any(|job| matches!(job.frames, Frames::Single(_)));
+        if self.wake_queued || self.jobs.is_empty() || held {
             return;
         }
         let Some(wake) = self.wake.as_ref() else {
@@ -267,7 +301,7 @@ impl BroadcastQueue {
         let Some(wake) = self.wake.as_ref() else {
             return reaches_peers;
         };
-        if !reaches_peers || self.jobs.is_empty() {
+        if !tuning::ROOM_GATE || !reaches_peers || self.jobs.is_empty() {
             self.room_wait = None;
             return reaches_peers;
         }
@@ -280,12 +314,6 @@ impl BroadcastQueue {
             self.room_wait = Some(watch.clone().report(wake.clone()));
         }
         false
-    }
-
-    /// The peers that are stalled now.
-    fn stalled_now(&mut self) -> Vec<Nickname> {
-        let watch = self.room.as_mut();
-        watch.map_or_else(Vec::new, |watch| watch.current().stalled)
     }
 
     /// The turn that [`Self::schedule`] asked for. Returns whether a frame went out.
@@ -326,6 +354,7 @@ impl BroadcastQueue {
             expired.connection_lost,
             BroadcastDropReason::ConnectionLost,
         );
+        self.settle(state, scope.out);
         self.drain(0, state, scope).await;
     }
 
@@ -373,8 +402,10 @@ impl BroadcastQueue {
     pub(crate) fn fail_all(&mut self, out: &emission::Output) {
         self.bytes = 0;
         self.room_wait = None;
-        let told = std::mem::take(&mut self.jobs)
+        let settling = self.settling.take().map(|settle| settle.job);
+        let told: Vec<MessageId> = settling
             .into_iter()
+            .chain(std::mem::take(&mut self.jobs))
             .filter_map(|job| {
                 job.fail(anyhow::anyhow!(
                     "this node left the gossip before the whole message went out"
@@ -402,13 +433,15 @@ impl BroadcastQueue {
         if matches!(front.frames, Frames::Single(_)) {
             return None;
         }
+        // Nothing is being sent while a body settles, so nothing paces what passes.
+        let paced = self.settling.is_none();
         let index = self
             .jobs
             .iter()
             .position(|job| matches!(job.frames, Frames::Single(_)))?;
         self.passed
             .retain(|at| now.saturating_duration_since(*at) < Duration::from_secs(1));
-        if self.passed.len() >= tuning::BROADCAST_PASSES_PER_SECOND {
+        if paced && self.passed.len() >= tuning::BROADCAST_PASSES_PER_SECOND {
             return None;
         }
         self.passed.push_back(now);
@@ -421,7 +454,6 @@ impl BroadcastQueue {
         let mut sent = false;
         while let Some(mut job) = self.take_passing(Instant::now()) {
             self.bytes -= job.charge;
-            job.note_stalled(self.stalled_now());
             match job.step(1, state, scope).await {
                 Ok(Some(message)) => {
                     sent = true;
@@ -441,6 +473,10 @@ impl BroadcastQueue {
     fn follow_peers(&mut self, reaches_a_peer: bool, now: Instant) {
         if reaches_a_peer {
             return;
+        }
+        // Every owed peer is gone and none took it, so it is as if it was never sent.
+        if let Some(settle) = self.settling.take_if(|settle| !settle.peers.has_news()) {
+            self.jobs.push_front(settle.job);
         }
         for job in &mut self.jobs {
             job.rewind(now);
@@ -472,11 +508,20 @@ impl BroadcastQueue {
         };
         let mut left = budget;
         let mut lost = Vec::new();
-        while left > 0
-            && let Some(mut job) = self.jobs.pop_front()
-        {
+        let mut passed = false;
+        while left > 0 {
+            let split_next: bool = self
+                .jobs
+                .front()
+                .is_some_and(|job| matches!(job.frames, Frames::Shards(_)));
+            if split_next && self.settling.is_some() {
+                passed = self.pass(state, scope).await;
+                break;
+            }
+            let Some(mut job) = self.jobs.pop_front() else {
+                break;
+            };
             let before = job.frames.count();
-            job.note_stalled(self.stalled_now());
             match job.step(left, state, scope).await {
                 Ok(None) => {
                     left = left.saturating_sub(before - job.frames.count());
@@ -484,9 +529,7 @@ impl BroadcastQueue {
                 }
                 Ok(Some(message)) => {
                     left = left.saturating_sub(before);
-                    self.bytes -= job.charge;
-                    job.note_stalled(self.stalled_now());
-                    job.accept(Accepted::new(message, false), state, scope.out);
+                    self.sent_whole((job, message), state, scope.out);
                 }
                 Err(error) => {
                     self.bytes -= job.charge;
@@ -496,7 +539,88 @@ impl BroadcastQueue {
         }
         report_dropped(scope.out, lost, BroadcastDropReason::SendFailed);
         self.schedule();
-        left < budget
+        passed || left < budget
+    }
+
+    /// A job whose last frame is out. A split one settles first, when a peer is owed it.
+    fn sent_whole(
+        &mut self,
+        (mut job, message): (Job, Authored),
+        state: &mut EventLoopState,
+        out: &emission::Output,
+    ) {
+        // With no channel nothing could end the wait.
+        if let (Frames::Shards(_), Some(wake)) = (&job.frames, self.wake.clone()) {
+            let live: HashSet<AuthorKey> = state.live_keys().copied().collect();
+            let rows = state.roster_snapshot().peers.into_iter();
+            let owed: Vec<(AuthorKey, Nickname)> = rows
+                .filter(|row| live.contains(&row.key))
+                .map(|row| (row.key, row.nickname))
+                .collect();
+            let peers = Settling::new(owed, Instant::now());
+            if !peers.is_settled() {
+                self.settling = Some(Settle {
+                    job,
+                    message,
+                    peers,
+                    _look: Some(look_at_settling(wake)),
+                });
+                return;
+            }
+        }
+        self.bytes -= job.charge;
+        job.accept(Accepted::new(message, false), state, out);
+    }
+
+    /// What a peer says of a group: the shards that it holds.
+    pub(crate) fn heard(&mut self, peer: &AuthorKey, ask: &ShardAsk) {
+        if let Some(settle) = self.settling.as_mut()
+            && matches!(&settle.job.frames, Frames::Shards(run) if run.group == ask.group)
+        {
+            settle
+                .peers
+                .heard(peer, (ask.held, ask.is_complete()), Instant::now());
+        }
+    }
+
+    pub(crate) fn peer_gone(&mut self, peer: &AuthorKey) {
+        if let Some(settle) = self.settling.as_mut() {
+            settle.peers.left(peer);
+        }
+    }
+
+    /// Answer the caller of a body that settled, and let the next split one start.
+    pub(crate) fn settle(&mut self, state: &mut EventLoopState, out: &emission::Output) {
+        let now = Instant::now();
+        if let Some((group, _)) = self.settled.take_if(|(_, at)| *at <= now) {
+            state.shard_cache_mut().drop_broadcast(&group);
+        }
+        let Some(settle) = self.settling.as_mut() else {
+            return;
+        };
+        settle.peers.expire(now);
+        // With no news every owed peer left, and `follow_peers` takes the job back if none came.
+        let waits = !settle.peers.has_news() && !state.reaches_a_peer();
+        if !settle.peers.is_settled() || waits {
+            return;
+        }
+        let Some(Settle {
+            mut job,
+            message,
+            peers,
+            ..
+        }) = self.settling.take()
+        else {
+            return;
+        };
+        self.bytes -= job.charge;
+        if let Frames::Shards(run) = &job.frames {
+            self.settled = Some((run.group.clone(), now + tuning::SETTLED_CACHE_FOR));
+        }
+        let mut accepted = Accepted::new(message, false);
+        accepted.not_reached = peers.into_not_reached();
+        job.accept(accepted, state, out);
+        self.schedule();
     }
 }
 
@@ -550,21 +674,11 @@ impl Job {
         run.cache.clear();
         // The wait for a peer is counted from the loss, not from the first admission.
         self.admitted = now;
-        self.stalled.clear();
-    }
-
-    fn note_stalled(&mut self, peers: Vec<Nickname>) {
-        for peer in peers {
-            if !self.stalled.contains(&peer) {
-                self.stalled.push(peer);
-            }
-        }
     }
 
     /// Echo the message to its author and answer the caller, once: a job that was told is
     /// left as it is.
-    fn accept(&mut self, mut accepted: Accepted, state: &EventLoopState, out: &emission::Output) {
-        accepted.not_reached.clone_from(&self.stalled);
+    fn accept(&mut self, accepted: Accepted, state: &EventLoopState, out: &emission::Output) {
         let told = Caller::Told(accepted.id.clone());
         let Caller::Waiting(reply) = std::mem::replace(&mut self.caller, told) else {
             report_not_reached(out, accepted.id, accepted.not_reached);
@@ -868,7 +982,6 @@ pub(crate) async fn send_broadcast(
         caller: Caller::Waiting(reply),
         charge,
         admitted: Instant::now(),
-        stalled: Vec::new(),
     });
     if !idle && reaches_peers(state) {
         queue.schedule();
@@ -881,14 +994,17 @@ pub(crate) async fn send_broadcast(
 
 #[cfg(test)]
 mod tests {
-    use habilis_network::protocol::{MessageBody, MessageId, Nickname, ShardGroup};
+    use habilis_network::protocol::messages::Message;
+    use habilis_network::protocol::{
+        AuthorKey, Identity, MeshId, MessageBody, MessageId, Nickname, ShardGroup,
+    };
     use habilis_network::util::consts::{MAX_LOGICAL_BODY_BYTES, REASSEMBLY_STALE};
     use n0_future::time::Instant;
     use tokio::sync::{mpsc, oneshot, watch};
 
     use super::{
-        BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, QueueTurn,
-        SessionRequest, ShardRun, ShardSeries, tuning,
+        Accepted, BroadcastBody, BroadcastQueue, BroadcastReply, Caller, Frames, Job, QueueTurn,
+        SessionRequest, Settle, Settling, ShardRun, ShardSeries, tuning,
     };
     use crate::a2a::room::{Room, RoomWatch};
     use crate::emission::Output;
@@ -906,7 +1022,6 @@ mod tests {
             caller: Caller::Waiting(reply),
             charge: 1,
             admitted: Instant::now(),
-            stalled: Vec::new(),
         }
     }
 
@@ -1107,10 +1222,7 @@ mod tests {
         mpsc::Receiver<SessionRequest>,
     ) {
         let (wake, requests) = mpsc::channel(1);
-        let (room, watched) = watch::channel(Room {
-            has_room,
-            stalled: Vec::new(),
-        });
+        let (room, watched) = watch::channel(Room { has_room });
         let mut queue = BroadcastQueue::default();
         queue.set_wake(wake);
         queue.room = Some(RoomWatch::Injected(watched));
@@ -1127,11 +1239,8 @@ mod tests {
         let (mut queue, room, mut requests) = queue_with_room(false);
         assert!(!open(&mut queue), "there is no room");
         assert!(!open(&mut queue), "there is still no room");
-        room.send(Room {
-            has_room: true,
-            stalled: vec![Nickname::from("slow-otter")],
-        })
-        .expect("the queue watches");
+        room.send(Room { has_room: true })
+            .expect("the queue watches");
         assert!(
             matches!(
                 requests.recv().await,
@@ -1140,11 +1249,6 @@ mod tests {
             "the loop hears of the room"
         );
         assert!(open(&mut queue), "there is room");
-        assert_eq!(
-            queue.stalled_now(),
-            [Nickname::from("slow-otter")],
-            "the send goes on and knows whom it may miss"
-        );
         assert!(queue.room_wait.is_none(), "nothing is left to wait for");
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), requests.recv())
@@ -1216,6 +1320,68 @@ mod tests {
             1,
             "the wait for a peer counts from the loss"
         );
+    }
+
+    /// A queue whose first split job settles, owed to 1 peer, and the answer of its caller.
+    fn settling_queue() -> (BroadcastQueue, oneshot::Receiver<anyhow::Result<Accepted>>) {
+        let (reply, answer) = oneshot::channel();
+        let job = split_job(2, BroadcastReply::Session(reply));
+        let frame = Message::new_joined(&MeshId::from("mesh"), &Nickname::from("author"))
+            .sign(&Identity::generate());
+        let message = frame.authored();
+        let owed = [(AuthorKey::from([1; 32]), Nickname::from("slow-otter"))];
+        let queue = BroadcastQueue {
+            bytes: 1,
+            settling: Some(Settle {
+                job,
+                message,
+                peers: Settling::new(owed, Instant::now()),
+                _look: None,
+            }),
+            ..BroadcastQueue::default()
+        };
+        (queue, answer)
+    }
+
+    #[test]
+    fn a_leave_while_a_body_settles_is_an_error_for_its_caller() {
+        let (mut queue, mut answer) = settling_queue();
+
+        queue.fail_all(&Output::silent());
+
+        let outcome = answer.try_recv().expect("the caller is answered");
+        assert!(outcome.is_err(), "nobody can pull from a node that left");
+        assert!(queue.settling.is_none(), "nothing is left to settle");
+    }
+
+    #[test]
+    fn short_broadcasts_pass_a_body_that_settles_and_split_ones_wait() {
+        let (mut queue, _answer) = settling_queue();
+        queue
+            .jobs
+            .push_back(split_job(0, BroadcastReply::Session(oneshot::channel().0)));
+        for _ in 0..tuning::BROADCAST_PASSES_PER_SECOND * 3 {
+            queue.jobs.push_back(told_job(&MessageId::random()));
+        }
+
+        assert_eq!(
+            single_ids(&mut queue, Instant::now()),
+            tuning::BROADCAST_PASSES_PER_SECOND * 3,
+            "no send is going on that they could slow"
+        );
+        assert_eq!(queue.jobs.len(), 1, "the next split one stays");
+    }
+
+    #[test]
+    fn a_body_that_every_owed_peer_left_is_taken_back() {
+        let (mut queue, mut answer) = settling_queue();
+        queue.peer_gone(&AuthorKey::from([1; 32]));
+
+        queue.follow_peers(false, Instant::now());
+
+        assert!(queue.settling.is_none(), "it waits for a peer again");
+        assert_eq!(next_shard(&queue), [0], "from its first shard");
+        assert!(answer.try_recv().is_err(), "no ok while nobody has it");
     }
 
     fn single_ids(queue: &mut BroadcastQueue, now: Instant) -> usize {

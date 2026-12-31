@@ -119,9 +119,12 @@ impl NodeApp for A2aApp {
         &mut self,
         key: &AuthorKey,
         nickname: &Nickname,
-        _state: &mut EventLoopState,
+        state: &mut EventLoopState,
         _ctx: &HandlerCtx<'_>,
     ) {
+        self.broadcasts.peer_gone(key);
+        let out = self.output.clone();
+        self.broadcasts.settle(state, &out);
         self.peer_left((key, nickname));
     }
 
@@ -1088,6 +1091,7 @@ async fn serve_shards(
     app: &mut A2aApp,
     state: &mut EventLoopState,
 ) {
+    app.broadcasts.heard(&requester, ask);
     if ask.is_complete() {
         app.serves.stop(requester, &ask.group);
         return;
