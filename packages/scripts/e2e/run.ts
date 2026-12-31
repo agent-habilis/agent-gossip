@@ -58,10 +58,33 @@ function equal(actual: unknown, expected: unknown, what: string): void {
 }
 
 /**
- * The engine panics in a browser when a peer opens a unicast connection:
- * https://github.com/agent-habilis/habilis-network/issues/146
+ * Keeps every `RTCPeerConnection` the page makes, so a test can ask which kind of path the page
+ * really uses. The page itself carries no such hook.
  */
-const KNOWN_PANIC = /unicast_acceptor\.rs.*no reactor running/s
+const KEEP_PEER_CONNECTIONS = `(() => {
+  const Native = window.RTCPeerConnection
+  window.__peerConnections = []
+  window.RTCPeerConnection = class extends Native {
+    constructor(...args) {
+      super(...args)
+      window.__peerConnections.push(this)
+    }
+  }
+})()`
+
+/**
+ * Drops the `pagehide` handlers of a page, so a run can show the goodbye test fail for the right
+ * reason: with no goodbye on unload, no reload delivers a `Left`.
+ */
+const DROP_PAGEHIDE = `(() => {
+  const add = window.addEventListener
+  window.addEventListener = function (type, ...rest) {
+    if (type === 'pagehide') return
+    return add.call(this, type, ...rest)
+  }
+})()`
+
+const BEFORE_LOAD = Bun.env['E2E_DROP_PAGEHIDE'] ? `${KEEP_PEER_CONNECTIONS};${DROP_PAGEHIDE}` : KEEP_PEER_CONNECTIONS
 
 const status = async (path: string): Promise<number> => (await fetch(`${BASE}${path}`)).status
 
@@ -75,24 +98,20 @@ async function callTool(tab: Browser, name: string, args: object): Promise<Recor
   return (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>
 }
 
+/** The longest a first send may take to reach the other tab. */
+const FIRST_SEND_MS = 12_000
+
 /**
- * Send until the other side shows it. Gossip gives no delivery guarantee, and a broadcast sent
- * while the link to a new peer still forms is lost. The attempt count is printed, so a change
- * from 1 to 3 stays visible.
+ * Send once. A retry would hide a first broadcast that was lost while the link to a new peer
+ * still forms, and that loss is what this gate is for.
  */
-async function sayUntilSeen(from: Browser, to: Browser, text: string): Promise<void> {
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    await from.enter('[data-field=composer]', text)
-    const seen = await to.see(`[data-text="${text}"]`, 12_000).then(
-      () => true,
-      () => false,
-    )
-    if (seen) {
-      if (attempt > 1) console.log(`        (took ${attempt} attempts)`)
-      return
-    }
-  }
-  throw new Error(`never arrived: ${text}`)
+async function sendOnce(from: Browser, to: Browser, text: string): Promise<void> {
+  await from.enter('[data-field=composer]', text)
+  const seen = await to.see(`[data-text="${text}"]`, FIRST_SEND_MS).then(
+    () => true,
+    () => false,
+  )
+  assert(seen, `the first send did not arrive within ${FIRST_SEND_MS} ms: ${text}`)
 }
 
 async function routing(): Promise<void> {
@@ -165,29 +184,164 @@ async function webmcp(tab: Browser): Promise<void> {
   })
 }
 
+/** The expression that is true when the roster of a tab has `name` as a whole entry, not as a part of another name. */
+const holds = (name: string): string =>
+  `JSON.parse(document.querySelector('[data-peers]').dataset.roster).includes(${JSON.stringify(name)})`
+
+/**
+ * The kinds of the selected candidate pairs of the open peer connections of a tab, such as
+ * `host/host`. A pair that goes through a relay says `relay`.
+ */
+const PAIR_KINDS = `(async () => {
+  const kinds = []
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type !== 'transport' || !entry.selectedCandidatePairId) return
+      const pair = stats.get(entry.selectedCandidatePairId)
+      kinds.push(stats.get(pair.localCandidateId).candidateType + '/' + stats.get(pair.remoteCandidateId).candidateType)
+    })
+  }
+  return JSON.stringify(kinds)
+})()`
+
+/** The bytes that the selected candidate pairs of a tab have received so far. */
+const PAIR_BYTES_RECEIVED = `(async () => {
+  let total = 0
+  for (const connection of window.__peerConnections ?? []) {
+    if (connection.connectionState !== 'connected') continue
+    const stats = await connection.getStats()
+    stats.forEach((entry) => {
+      if (entry.type === 'transport' && entry.selectedCandidatePairId) total += stats.get(entry.selectedCandidatePairId).bytesReceived
+    })
+  }
+  return total
+})()`
+
+/** How long the counters of the pair have to show the bytes of a message that already arrived. */
+const PAIR_COUNTER_SETTLE_MS = 5_000
+
+/**
+ * Beats and gossip traffic cross the pair with nothing sent: up to 9.3 KB in 17 s (4 windows, both
+ * tabs, in steps of up to 4 KB), which is as long as the sends and the wait for their counters may
+ * take. So a small message proves nothing, since it may go through the relay while the idle traffic
+ * adds its size to the pair. The browser client sends a message in one frame (3840 bytes) and drops
+ * a longer text, so the size comes from a burst: 30 messages of 3000 bytes, about 10 times the idle
+ * growth, and the pair has to grow by both.
+ */
+const PAIR_IDLE_BYTES = 10_000
+const PAIR_MESSAGES = 30
+const PAIR_MESSAGE_BYTES = 3_000
+
+/**
+ * The most times tab 2 reloads, and how long tab 1 has to see its old name leave. Without the
+ * `Left` of a goodbye, tab 1 keeps the name for the 90 s of the alive timeout, so a name that
+ * leaves in time proves the goodbye.
+ *
+ * The `Left` is a race against the end of the page, and misses come in bursts. So the row stops at
+ * the first delivery and fails only if no reload delivers. It proves that the goodbye works and
+ * does not measure its rate: set `E2E_RELOADS` to run that many rounds and read the rate.
+ */
+const RELOADS = Number(Bun.env['E2E_RELOADS'] || 5)
+const EVERY_ROUND = Boolean(Bun.env['E2E_RELOADS'])
+const LEFT_WITHIN_MS = 6_000
+
 async function twoBrowsers(one: Browser, two: Browser): Promise<void> {
+  let mesh = ''
   await test('one browser creates a gossip, and another joins it by its URL', async () => {
     await one.goto(`${BASE}/app/`)
     await one.click('[data-action=create]')
     await one.see('[data-status=ready]', 60_000)
-    const mesh = await one.evaluate<string>(`new URLSearchParams(location.search).get('mesh')`)
+    mesh = await one.evaluate<string>(`new URLSearchParams(location.search).get('mesh')`)
     assert(await isMeshId(mesh), `not a valid mesh id: ${mesh}`)
-    await two.goto(`${BASE}/app/?mesh=${mesh}`)
+    // A fixed name, so that the rows below can ask whether tab 1 still holds it.
+    await two.goto(`${BASE}/app/?mesh=${mesh}&nickname=tabtwo`)
     await Promise.all([one, two].map((tab) => tab.see('[data-peers="1"]', 90_000)))
   })
 
-  await test('messages cross in both directions', async () => {
-    await sayUntilSeen(one, two, 'hello from one')
-    await sayUntilSeen(two, one, 'and hello back')
+  await test('each tab holds the other by its whole name, as its only peer', async () => {
+    const one_name = await one.evaluate<string>(`document.querySelector('[data-peers]').dataset.nickname`)
+    await until('tab 1 holds tabtwo', () => one.evaluate<boolean>(holds('tabtwo')))
+    await until('tab 2 holds tab 1', () => two.evaluate<boolean>(holds(one_name)))
+    for (const [name, tab] of [['tab 1', one], ['tab 2', two]] as const) {
+      const roster = await tab.evaluate<string>(`document.querySelector('[data-peers]').dataset.roster`)
+      equal(JSON.parse(roster).length, 1, `roster entries in ${name}`)
+    }
   })
 
-  await test('the room logs no console error but the known panic', async () => {
-    // The first error of each tab only: a panic aborts the wasm in the middle of a borrow, so it
-    // causes the errors after it.
-    const first = [one, two].flatMap((tab) => tab.errors.slice(0, 1))
-    const unknown = first.find((error) => !KNOWN_PANIC.test(error))
-    assert(unknown === undefined, `a new error: ${unknown?.slice(0, 300)}`)
-    assert(first.length > 0, 'the known panic is gone: delete KNOWN_PANIC, and assert no error here')
+  await test('the two tabs talk over a direct WebRTC path, not a relay', async () => {
+    for (const [name, tab] of [['tab 1', one], ['tab 2', two]] as const) {
+      const kinds = JSON.parse(await until(`${name} connected WebRTC path`, async () => {
+        const text = await tab.evaluate<string>(PAIR_KINDS)
+        return JSON.parse(text).length > 0 && text
+      })) as string[]
+      assert(
+        kinds.every((kind) => !kind.includes('relay')),
+        `${name} goes through a relay: ${kinds.join(', ')}`,
+      )
+    }
+  })
+
+  // A pair can be selected while the traffic goes through the iroh relay, which is a WebSocket and
+  // not an ICE candidate. So the bytes must grow on the pair.
+  await test('a message sent in each direction travels over the WebRTC path', async () => {
+    const sent = PAIR_MESSAGES * PAIR_MESSAGE_BYTES
+    const bar = sent + PAIR_IDLE_BYTES
+    // Texts per direction and per message: a receiver already shows its own texts as they are.
+    for (const [from, to, way] of [[one, two, 'x'], [two, one, 'y']] as const) {
+      const texts = Array.from({ length: PAIR_MESSAGES }, (_, n) => `${way}${n}.`.padEnd(PAIR_MESSAGE_BYTES, way))
+      const before = Number(await to.evaluate(PAIR_BYTES_RECEIVED))
+      for (const text of texts) await from.enter('[data-field=composer]', text)
+      const all = `${JSON.stringify(texts)}.every((text) => document.querySelector('[data-text="' + text + '"]') !== null)`
+      await until(`all ${PAIR_MESSAGES} messages of the first send`, () => to.evaluate<boolean>(all), FIRST_SEND_MS)
+      // The counters of the pair update about 250 ms after the text shows in the page, so one read
+      // right after the send read 0 in 7 of 10 runs. The poll ends as soon as the bytes show.
+      let grown = 0
+      for (const end = Date.now() + PAIR_COUNTER_SETTLE_MS; Date.now() < end && grown < bar; await Bun.sleep(250)) {
+        grown = Number(await to.evaluate(PAIR_BYTES_RECEIVED)) - before
+      }
+      console.log(`        the receiving pair grew by ${grown} bytes, for ${sent} bytes of text`)
+      assert(grown >= bar, `the receiving tab got ${grown} bytes on its WebRTC pair, below ${bar}`)
+    }
+  })
+
+  await test('messages cross in both directions', async () => {
+    await sendOnce(one, two, 'hello from one')
+    await sendOnce(two, one, 'and hello back')
+  })
+
+  await test('a reload of tab 2 says goodbye, so tab 1 drops its old name', async () => {
+    let name = 'tabtwo'
+    let delivered = 0
+    let rounds = 0
+    for (let round = 1; round <= RELOADS && (EVERY_ROUND || delivered === 0); round += 1) {
+      rounds = round
+      const next = `reload${String(round).padStart(2, '0')}`
+      // A name that tab 1 does not hold is always gone, so a round without it proves nothing.
+      const held = await one.evaluate<boolean>(holds(name))
+      assert(held, `round ${round}: tab 1 does not hold ${name} before the reload`)
+      await two.goto(`${BASE}/app/?mesh=${mesh}&nickname=${next}`)
+      const gone = await until(`${name} to leave`, () => one.evaluate<boolean>(`!${holds(name)}`), LEFT_WITHIN_MS).then(
+        () => true,
+        () => false,
+      )
+      if (gone) delivered += 1
+      console.log(`        round ${round}/${RELOADS}: ${name} ${gone ? 'left' : 'stayed'}`)
+      name = next
+      await two.see('[data-status=ready]', 60_000)
+      await until(`tab 1 holds ${name}`, () => one.evaluate<boolean>(holds(name)), 90_000)
+    }
+    console.log(`        goodbye delivered ${delivered}/${rounds}`)
+    assert(delivered > 0, `no reload delivered a goodbye in ${rounds} rounds`)
+  })
+
+  await test('no tab panicked, and the room logs no console error', async () => {
+    equal([...one.panics, ...two.panics].join('\n'), '', 'panics')
+    // The errors since the last `goto` of each tab: tab 2 went through several reloads, and a
+    // reload clears its list, so an error of an earlier page of tab 2 is not seen here.
+    equal(one.errors.join('\n'), '', 'console errors of tab 1')
+    equal(two.errors.join('\n'), '', 'console errors of tab 2')
   })
 }
 
@@ -212,7 +366,7 @@ process.on('SIGINT', () => void stop().finally(() => process.exit(130)))
 try {
   await until('the web server', () => status('/').catch(() => 0))
   await routing()
-  for (const name of ['one', 'two']) browsers.push(await Browser.launch(join(profiles, name)))
+  for (const name of ['one', 'two']) browsers.push(await Browser.launch(join(profiles, name), BEFORE_LOAD))
   const [one, two] = browsers
   assert(one && two, 'both browsers start')
   await frontDoor(one)

@@ -242,6 +242,14 @@ pub enum LegNews {
     /// The end that this node asked for: the worker completed the task on its approval. The row
     /// shows it; the agent already knows, so it neither wakes nor is pushed.
     Expected,
+    /// A result with this `mesh:seq` that arrived behind a newer leg of the worker: the agent reads
+    /// its content, and the task stays where the newer leg put it.
+    OlderResult {
+        /// The seq of this result.
+        seq: u64,
+        /// The first result that has still not arrived.
+        missing: Option<u64>,
+    },
 }
 
 impl OverdueNotice {
@@ -303,6 +311,13 @@ pub struct GapNotice {
     /// approval overtook the end leg: the agent already knows, so the notice only ends the row.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+    /// The `mesh:seq` of the first result that has not arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_result: Option<u64>,
+    /// The `mesh:seq` of the last result before it, and 0 for none: the agent asks the worker for
+    /// everything after that one, because the worker can answer with its last result alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_result: Option<u64>,
 }
 
 /// The reminder a worker raises when it owes a check-in. The fields are the keys of the

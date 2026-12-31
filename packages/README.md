@@ -57,17 +57,22 @@ no mesh-id check:
 
 ```sh
 bun test        # unit — happy-dom, milliseconds
-bun run e2e     # end-to-end — headless Chrome, about a minute
+bun run e2e     # end-to-end — headless Chrome, about two minutes
 ```
 
 `bun run e2e` builds the site, serves it on a free port, and drives headless
 Chrome over the DevTools protocol with Bun's own WebSocket, so it needs no test
 library. It builds the bundle that ships: there is no test-only define. In its
 last section one browser creates a gossip, another joins it, and messages cross
-in both directions, so it needs the internet too. CI does not run it.
+in both directions, so it needs the internet too. CI runs it in the `browser` job
+of `ci.yml`.
 
-`--no-build` reuses `web/out/`. `CHROME` names another Chrome binary. The WebMCP
-cases need Chrome 150 or newer.
+`--no-build` reuses `web/out/`. `CHROME` names the Chrome binary; without it the
+suite takes Google Chrome on macOS and `google-chrome` on Linux. The WebMCP cases
+need Chrome 150 or newer. The goodbye case reloads the second tab until
+one goodbye arrives, at most 5 times; `E2E_RELOADS=<n>` runs all `n` reloads and
+prints how many arrived. `E2E_DROP_PAGEHIDE=1` drops the `pagehide` handlers, to
+show that the goodbye case fails without them.
 
 ## Driving the page with an agent
 

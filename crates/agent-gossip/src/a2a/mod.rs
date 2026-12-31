@@ -10,6 +10,7 @@ pub use self::model::{
 
 pub(crate) mod a2a_app;
 pub(crate) mod a2a_binding;
+pub(crate) mod approval_verdict;
 pub(crate) mod ask_budget;
 pub(crate) mod broadcast_params;
 pub(crate) mod card;
@@ -23,7 +24,9 @@ pub(crate) mod node;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
+pub(crate) mod result_chain;
 pub(crate) mod rpc_error;
+pub(crate) mod send_outcome;
 pub(crate) mod seq_ledger;
 pub(crate) mod served;
 pub(crate) mod session_request;

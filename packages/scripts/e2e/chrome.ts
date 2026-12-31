@@ -5,7 +5,22 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const CHROME = Bun.env['CHROME'] ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+/** `CHROME`, or else the usual place of Chrome on this platform. */
+function findChrome(): string {
+  const named = Bun.env['CHROME']
+  if (named) {
+    if (!existsSync(named)) throw new Error(`CHROME names no file: ${named}`)
+    return named
+  }
+  const usual =
+    process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : process.platform === 'linux'
+        ? Bun.which('google-chrome')
+        : null
+  if (usual && existsSync(usual)) return usual
+  throw new Error(`no Chrome found on ${process.platform}: set CHROME to a Chrome binary`)
+}
 
 /** Poll `probe` until it returns a truthy value, and return that value. */
 export async function until<T>(
@@ -40,6 +55,8 @@ const thrown = (details: ExceptionDetails): string => details.exception?.descrip
 export class Browser {
   /** Console errors and uncaught exceptions since the last `goto`. */
   readonly errors: string[] = []
+  /** Every panic message since the browser opened: a `goto` does not clear it, and a panic shows 24-30 s in. */
+  readonly panics: string[] = []
   private nextId = 1
   private readonly pending = new Map<number, (message: Message) => void>()
 
@@ -50,12 +67,12 @@ export class Browser {
     socket.onmessage = (event) => this.receive(JSON.parse(String(event.data)) as Message)
   }
 
-  static async launch(profile: string): Promise<Browser> {
-    if (!existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}; set CHROME`)
+  static async launch(profile: string, beforeLoad?: string): Promise<Browser> {
+    const chrome = findChrome()
     mkdirSync(profile, { recursive: true })
     const proc = Bun.spawn(
       [
-        CHROME,
+        chrome,
         '--headless=new',
         '--remote-debugging-port=0',
         `--user-data-dir=${profile}`,
@@ -83,6 +100,10 @@ export class Browser {
       })
       const browser = new Browser(proc, socket)
       await browser.send('Runtime.enable')
+      if (beforeLoad) {
+        await browser.send('Page.enable')
+        await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: beforeLoad })
+      }
       return browser
     } catch (error) {
       proc.kill()
@@ -93,14 +114,19 @@ export class Browser {
   private receive(message: Message): void {
     const { method, params } = message
     if (method === 'Runtime.consoleAPICalled' && params?.type === 'error') {
-      this.errors.push((params.args ?? []).map((arg) => arg.value ?? arg.description).join(' '))
+      this.record((params.args ?? []).map((arg) => arg.value ?? arg.description).join(' '))
     }
     if (method === 'Runtime.exceptionThrown' && params?.exceptionDetails) {
-      this.errors.push(thrown(params.exceptionDetails))
+      this.record(thrown(params.exceptionDetails))
     }
     if (message.id === undefined) return
     this.pending.get(message.id)?.(message)
     this.pending.delete(message.id)
+  }
+
+  private record(line: string): void {
+    this.errors.push(line)
+    if (line.includes('panicked at')) this.panics.push(line)
   }
 
   private send(method: string, params: object = {}): Promise<Message['result']> {

@@ -711,6 +711,301 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
     worker.leave().await;
 }
 
+/// An open task between a fresh pair, which the worker took up.
+async fn working_task(tag: &str) -> (InProcNode, InProcNode, TaskId) {
+    let mut initiator = InProcNode::create(tag).await;
+    let mut worker = InProcNode::join(&initiator.mesh, &format!("{tag}-wrk")).await;
+    common::warm_up(&initiator, &mut [&mut worker]).await;
+    let task_id = common::task_id_of(&initiator.create_task(&worker.nickname, "the brief").await);
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    worker
+        .task_checkin(
+            &task_id,
+            "builds the parser",
+            Progress::try_from(10).expect("10 is a percentage"),
+        )
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Working, MSG_TIMEOUT)
+            .await,
+        "initiator never saw the task accepted"
+    );
+    (initiator, worker, task_id)
+}
+
+/// A result that the overlay loses moves the sender into review by the beat that follows. An
+/// approval of it is refused, because it would close the task on a result that nobody read. The
+/// follow-up asks for the result again, and that one can be approved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_result_is_approved_only_after_it_arrived() {
+    let (mut initiator, worker, task_id) = working_task("adv-lost-result").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "the first copy").await;
+    let told = initiator
+        .wait_for(Duration::from_secs(120), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, OutputEvent::TaskGap { notice } if notice.review))
+        })
+        .await;
+    assert!(told, "no beat showed the lost result");
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let approval = json!({ "message": message });
+    let blind = initiator
+        .a2a_call(&worker_nick, "SendMessage", approval.clone())
+        .await;
+    assert_eq!(
+        blind["error"]["code"], -32602,
+        "the sender never got the result that it approves: {blind}"
+    );
+
+    initiator
+        .task_message(&worker_nick, &task_id, "send the result again")
+        .await;
+    worker.task_artifact(&task_id, "the second copy").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "the second copy never arrived"
+    );
+    let approved = initiator
+        .a2a_call(&worker_nick, "SendMessage", approval)
+        .await;
+    assert_eq!(
+        approved["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+        "a result that arrived is approved as before: {approved}"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// Result 1 is lost and result 2 arrives. The sender must learn of the first one before the task can
+/// close: nobody can ask a closed task for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_waits_for_a_lost_result_before_the_last_one() {
+    let (mut initiator, worker, task_id) = working_task("adv-first-result").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 1").await;
+    worker.task_artifact(&task_id, "result 2").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 2 never arrived"
+    );
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let answer = initiator
+        .a2a_call(&worker_nick, "SendMessage", json!({ "message": message }))
+        .await;
+    assert_eq!(
+        answer["error"]["code"], -32602,
+        "nobody knows that result 1 was lost: {answer}"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// Result 1 is lost and result 2 arrives. The worker does nothing more, so only its own beat can tell
+/// the sender that result 1 is missing. It leaves within 40 s of quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beat_of_the_worker_tells_of_a_lost_result() {
+    let (mut initiator, worker, task_id) = working_task("adv-beat-tells").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 1").await;
+    worker.task_artifact(&task_id, "result 2").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 2 never arrived"
+    );
+
+    let arrived = Instant::now();
+    // The check-in is leg 1 of the worker, so the 2 results are legs 2 and 3.
+    let told = initiator
+        .wait_for(Duration::from_secs(120), |events| {
+            events.iter().any(|event| {
+                matches!(event, OutputEvent::TaskGap { notice } if notice.missing_result == Some(2))
+            })
+        })
+        .await;
+    println!(
+        "the sign came {} ms after result 2",
+        arrived.elapsed().as_millis()
+    );
+    assert!(told, "nobody tells the sender what is missing");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// The only result is lost and the worker completes the task. No beat follows an end, so only the
+/// end itself can tell the sender that the work never arrived. The sign waits 1 beat interval, 30 s
+/// by default, because the end can overtake the result. So this test takes about 45 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_task_tells_of_a_lost_result() {
+    let (mut initiator, worker, task_id) = working_task("adv-end-tells").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "the work").await;
+    worker
+        .task_state(&task_id, TaskState::Completed, "done")
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Completed, MSG_TIMEOUT)
+            .await,
+        "the end never arrived"
+    );
+
+    // The check-in is leg 1 of the worker, so the lost result is leg 2.
+    let told = initiator
+        .wait_for(Duration::from_secs(120), |events| {
+            events.iter().any(|event| {
+                matches!(event, OutputEvent::TaskGap { notice } if notice.missing_result == Some(2))
+            })
+        })
+        .await;
+    assert!(
+        told,
+        "the task is over and nobody says that its work is missing"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// Result 1 is in review, result 2 is lost, and the approval of result 1 leaves before a beat shows
+/// result 2. The worker must not close the task on a result that the approval does not mean.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_of_result_1_does_not_close_the_task_on_result_2() {
+    let (mut initiator, worker, task_id) = working_task("adv-second-result").await;
+    worker.task_artifact(&task_id, "result 1").await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::InputRequired, MSG_TIMEOUT)
+            .await,
+        "result 1 never arrived"
+    );
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker.task_artifact(&task_id, "result 2").await;
+
+    let worker_nick = worker.nickname.clone();
+    let mut message = serde_json::to_value(status_update_params::send_message_payload(
+        initiator.session.mesh_id(),
+        Some(&task_id),
+        "approved",
+        None,
+    ))
+    .expect("a message serializes to JSON");
+    message["metadata"] = json!({ "mesh:approve": true });
+    let answer = initiator
+        .a2a_call(&worker_nick, "SendMessage", json!({ "message": message }))
+        .await;
+    assert_eq!(
+        answer["error"]["code"], -32602,
+        "nobody read result 2: {answer}"
+    );
+    // The check-in is leg 1 of the worker, so the 2 results are legs 2 and 3. The refusal of the
+    // sender's own node has the same code, and it names no number.
+    let refusal = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("names the result with seq 2")
+            && refusal.contains("has the result with seq 3 in review"),
+        "the worker refuses it, not the sender's own node: {answer}"
+    );
+
+    // The refusal makes this node ask the worker for the task, and only the answer can tell it in
+    // 10 s: a beat could tell it too, but the next one leaves 30 s after the last leg of the worker.
+    let refused = Instant::now();
+    let told = initiator
+        .wait_for(Duration::from_secs(10), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, OutputEvent::TaskGap { notice } if notice.review))
+        })
+        .await;
+    println!("the sign: {told}, {} ms", refused.elapsed().as_millis());
+    assert!(told, "the sender hears at once that result 2 was lost");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
+/// A failure that the overlay loses is sent again when the sender beats. The words of the worker
+/// must come with it: they are the only reason that the sender gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_is_sent_again_keeps_its_text() {
+    let (mut initiator, worker, task_id) = working_task("adv-lost-end").await;
+    initiator
+        .session
+        .drop_task_legs(1)
+        .await
+        .expect("the initiator session stays connected to the mesh for the whole test");
+    worker
+        .task_state(&task_id, TaskState::Failed, "the disk is full")
+        .await;
+    assert!(
+        initiator
+            .wait_task_state(TaskState::Failed, Duration::from_secs(120))
+            .await,
+        "the end was not sent again"
+    );
+    let reasons: Vec<String> = initiator
+        .tasks()
+        .filter(|(leg, _)| status_update_params::frame_task_state(leg) == Some(TaskState::Failed))
+        .map(|(leg, _)| status_update_params::task_text(leg))
+        .collect();
+    assert_eq!(reasons, ["the disk is full"], "the reason of the end");
+
+    initiator.leave().await;
+    worker.leave().await;
+}
+
 /// A cancel whose leg the worker missed is mended by the owed end. The canceller holds the task as
 /// canceled from the call. The beat of the worker, which still holds the task as open, shows that
 /// the worker never got the end, and the canceller sends the canceled leg again with the seq of

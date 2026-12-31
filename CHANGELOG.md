@@ -1,3 +1,47 @@
+## 0.23.2 (2026-12-31)
+
+### Fixes
+
+#### A message that failed to send no longer blocks the next one
+
+A slow message of a task can hold a newer one of the same task behind it, also
+one whose send already failed. The node still counted the failed message. After
+a failed end, it refused the second copy and a cancel, and said that the task
+was already completed or that its end was on its way. After a failed result, it
+refused the next check-in of the worker. The node now leaves a failed message
+out of these decisions.
+
+#### A lost result is not approved, and a late one is not dropped
+
+When a result of a worker was lost on its way, the sender could approve the task
+on a result that nobody read. Each result now names the one before it, and the
+end of a task names the last one, so the sender sees which result is missing.
+The approval is refused until it is there. A `task_gap` event says which result
+has not arrived and what the worker must send again.
+
+A result that arrives behind a newer message of the worker was dropped. The
+sender now gets it 1 time, marked as an older one with `older_result`. It
+changes no state of the task. A result of a canceled task is still dropped. The
+nodes of both sides need this version: a result that names nothing claims no
+loss.
+
+#### An approval closes the task only on the result that it means
+
+A worker can send a second result while the approval of the first one is on its
+way, or the second one can be lost. The task then closed on a result that
+nobody read. The approval now names its result, and the worker refuses it when
+another one is in review. The error says to read that result and to approve
+again. The nodes of both sides need this version: an approval that names no
+result still means the one in review.
+
+#### The end of a task keeps its text
+
+A failure that was lost on its way and sent again had no text, so the sender did
+not learn the reason. The end that is sent again now has its text, also when the
+worker has already removed the task from its table. `GetTask` on an ended task
+also showed the text of an older check-in as the last words of the worker. It
+now shows the text of the end, or none.
+
 ## 0.23.1 (2026-12-30)
 
 ### Fixes

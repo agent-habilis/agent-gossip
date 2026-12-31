@@ -520,7 +520,9 @@ COMMANDS
                     it holds and takes none, and the beat of the initiator has
                     none. A leg that arrives with no mesh:seq, a replayed leg,
                     and a leg that is behind a newer one are dropped whole,
-                    not applied in part. A raw --params
+                    not applied in part. A result is the exception: behind a
+                    newer leg it is still shown 1 time, marked with
+                    "older_result", and it moves no state. A raw --params
                     SendMessage that names an id this node holds no task for
                     is refused locally (-32602 "SendMessage names a taskId
                     with no task on this node"). The worker refuses, all
@@ -836,8 +838,8 @@ COMMANDS
                   no wake of yours for that end. Its text is only a note for
                   the record (default "approved"): it cannot ask for anything.
                   --approve on a task whose result does not wait on your
-                  review is refused with -32602, and --approve beside --params
-                  is refused. An approval that is lost
+                  review, or whose result never arrived, is refused with
+                  -32602, and --approve beside --params is refused. An approval that is lost
                   leaves the task working, so the overdue alarm raises it;
                   --approve may then be sent again. --approve on a task that
                   already completed is answered with the task, and nothing
@@ -848,7 +850,17 @@ COMMANDS
                   on the initiator's approval. A mesh:approve from a peer that
                   is not the task's initiator is an ordinary follow-up; one
                   from the initiator on a task that is not in review on the
-                  worker is refused with -32602 and moves nothing.
+                  worker is refused with -32602 and moves nothing. The daemon
+                  of the initiator adds mesh:approves_seq, the mesh:seq of
+                  the result that it holds. If the worker has another result in
+                  review, the approval is refused with -32602 too: read that
+                  result, then approve again. An approval with no
+                  mesh:approves_seq means the result in review. Each result
+                  names the one before it in mesh:prev_result (0 on the first
+                  one), and an end names the last one. So the daemon of the
+                  initiator sees that a result has not arrived, and refuses an
+                  approval with -32602 until it is there, or until you were
+                  told and a newer result came.
 
               Two delegation flows differ only in how the agent uses the task
               (no wire marker): a report-back TASK returns a result the
@@ -1882,6 +1894,13 @@ JSON EVENTS
               A brief with no label is named by its first line of text, else
               by the name of its first file, else "data".
 
+              A result that arrives behind a newer leg of the worker carries
+              "older_result", its mesh:seq, and no "state": the task stays
+              where the newer leg put it. "missing_result" beside it is the
+              mesh:seq of the first result that has still not arrived. The
+              display ends with " · an older result (seq N): a newer leg of
+              the worker came first".
+
               A "status-update" leg that the worker sent with --progress
               additionally carries "progress" — a top-level integer from 0
               to 100, absent when none. A leg sent with --waiting-on carries
@@ -2005,6 +2024,9 @@ JSON EVENTS
               absent otherwise. review is true when the task waits on a
               result to review, and then there is no text, because the last
               words would be an older check-in; it is absent otherwise.
+              missing_result is the mesh:seq of the first result that has not
+              arrived, and after_result is that of the last result before it,
+              0 for none; both are absent when no result is missing.
               waiting is "initiator" when the lost leg parked the task: it
               is heard once, and nothing is owed; it is absent otherwise.
               approved is true when the end is the one that this sender's
@@ -2017,12 +2039,21 @@ JSON EVENTS
                   "state":"input-required","text":"which port?",
                   "display":"💬️ task gap · `<word-word>`"}
 
+              With missing_result, a result has not arrived. It can still
+              come, and its task event then names the same mesh:seq in
+              older_result. You hear of it at the next beat of the worker, or
+              1 beat interval (30 seconds by default) after the end of the
+              task. While the task is open, do not approve: send a follow-up on
+              the task that asks the worker to send again everything after the
+              result after_result, not only its last result. When the task is
+              over, it takes no follow-up: ask the worker in a message, or open
+              a new task. A canceled task raises no such event.
               With state input-required, the question of the worker was
               lost: answer it with a follow-up on the task, or read the task
               with GetTask or ask the worker what it needs when there is no
               text. With review true, the task waits for review with no
-              result: send a follow-up on the task asking the worker to
-              resend its result. With a state that ends the task, the
+              result: do not approve it. Send a follow-up on the task asking
+              the worker to resend its result. With a state that ends the task, the
               catch-up found the task already ended, and the reader handles
               it as the event of that state.
 
@@ -2033,15 +2064,26 @@ JSON EVENTS
               result is not repaired by the daemon. The snapshot moves the
               mesh:seq of the worker, as the sender sees it, up to the seq of
               the snapshot, so a leg of the worker still on its way with a seq
-              at or below that is dropped whole when it arrives. This is a
-              known limit. When the task waits for review with no result, send
-              a follow-up on the task asking the worker to resend its result.
+              at or below that is dropped whole when it arrives, except a
+              result. Until a missing result is there, an approval is refused
+              with -32602, because it would close the task on a result that
+              nobody read. After you were told, a newer result of the worker
+              counts as the answer, and the approval is open again when its
+              content is there. Nothing says when a result was sent, so one
+              that was on its way when you were told counts as well. When more
+              than 4 separate results are missing in 1 task, an old result
+              that arrives late can be dropped, but only after you were told
+              that it is missing. The newest result is never dropped. When a
+              newer result was lost, an approval that leaves before the next
+              beat of the worker names the older one, so the worker refuses it.
+              A result that arrives after its task was canceled, or after the
+              record of the ended task was removed, is dropped.
               A task that ended takes no follow-up: when it ended with no
               result, open a new task to the worker that asks it to resend the
               result of the task with that id. A peer that keeps beating on a
-              task that this node ended gets the end again. A beat that is
-              ahead of the clock of the receiver by more than the task
-              timeout, or 120 seconds if that is more, is ignored with a
+              task that this node ended gets the end again, with its text. A
+              beat that is ahead of the clock of the receiver by more than the
+              task timeout, or 120 seconds if that is more, is ignored with a
               warning.
 
        state  The gossip's shared state changed (see the state command). Carries

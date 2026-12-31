@@ -517,6 +517,11 @@ Pushing a `v*` tag by hand still runs `release.yml` directly, as a fallback.
 - Do not write a `_` arm on an `enum` match. `wildcard_enum_match_arm` in
   `[workspace.lints.clippy]` already enforces this, and CI runs clippy with
   `-D warnings`. Do not `#[allow]` it without a `reason`.
+- Hold a state in 1 enum, not in flags or `Option`s that must agree. If 2 fields
+  can hold a combination that must never exist, make them 1 type. 1 function
+  makes each change, the field is private, and a Kani proof covers that function
+  when it is pure. Test each pair of state and event, refused pairs too,
+  against a table written by hand. Use no `_` arm over states or events.
 - A state owns its data: put the data of each state inside its `enum` variant,
   take the state by value, and return the next one. Do not use `unreachable!`
   on a state mismatch, and do not keep side flags next to the state `enum`

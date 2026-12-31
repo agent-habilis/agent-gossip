@@ -28,6 +28,9 @@ pub(super) const META_WAITING: &str = "mesh:waiting";
 /// completes the task on it, with no turn of the worker's agent. On any other task it is an
 /// ordinary follow-up.
 pub(super) const META_APPROVE: &str = "mesh:approve";
+/// The `mesh:seq` of the result that a `mesh:approve` means. The daemon of the initiator stamps it:
+/// a newer result can cross the approval, and the worker must not close the task on that one.
+pub(super) const META_APPROVES_SEQ: &str = "mesh:approves_seq";
 /// Set to `true` on the `Task` that answers an opening whose reply did not come before the
 /// deadline: the task exists on this node, and nothing says that the worker got it yet.
 pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";
@@ -37,6 +40,10 @@ pub(super) const META_UNCONFIRMED: &str = "mesh:unconfirmed";
 /// beat of the initiator has none. A leg whose seq is not above the highest that the receiver took
 /// in is dropped whole.
 pub(super) const META_SEQ: &str = "mesh:seq";
+/// The `mesh:seq` of the result before this leg, on each result and end of a worker, and on the
+/// snapshot of a task that is over; 0 for none. The
+/// daemon stamps it, so that the initiator sees a result that was lost before a later one.
+pub(super) const META_PREV_RESULT: &str = "mesh:prev_result";
 /// Seconds since the worker agent last checked in on a task, on a worker beat.
 /// The sender takes the smaller of it and the silence it measured itself.
 pub(super) const META_CHECKIN_AGE: &str = "mesh:checkin_age";

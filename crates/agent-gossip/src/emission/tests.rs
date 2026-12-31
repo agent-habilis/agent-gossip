@@ -751,6 +751,8 @@ fn task_gap_event_json_shape() {
             review: false,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -787,6 +789,8 @@ fn task_gap_event_json_shape() {
             review: true,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let bare_json = simple_event::event_json(&bare).expect("task_gap event produces a JSON line");
@@ -813,6 +817,8 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             review: false,
             waiting: Waiting::Nobody,
             approved: false,
+            missing_result: None,
+            after_result: None,
         },
     };
     let json = simple_event::event_json(&event).expect("task_gap event produces a JSON line");
@@ -833,6 +839,8 @@ fn a_task_gap_that_ends_the_task_is_not_shown_either() {
             review: false,
             waiting: Waiting::Nobody,
             approved: true,
+            missing_result: None,
+            after_result: None,
         },
     };
     let approved_json =
@@ -1046,6 +1054,7 @@ mod snapshots {
 
     use super::{format_msg_json, format_presence_json, nick, test_key, view};
     use crate::a2a::{status_update_params, wire};
+    use crate::output_event::LegNews;
 
     /// Deterministic task frames for the wire-pinned snapshots: ids fixed,
     /// timestamps from the fixture.
@@ -1084,7 +1093,12 @@ mod snapshots {
             MessageKind::app_to(wire::STATUS, test_key("calm-otter"), None),
             body.as_str(),
         );
-        super::super::simple_event::format_task_json(&frame, false, Some(&nick("calm-otter")))
+        super::super::simple_event::format_task_json(
+            &frame,
+            false,
+            Some(&nick("calm-otter")),
+            LegNews::Quiet,
+        )
     }
 
     #[test]
@@ -1124,8 +1138,44 @@ mod snapshots {
         insta::assert_snapshot!(super::super::simple_event::format_task_json(
             &frame,
             false,
-            Some(&nick("calm-otter"))
+            Some(&nick("calm-otter")),
+            LegNews::Quiet
         ));
+    }
+
+    /// A result behind a newer leg must not read as one that waits on a review.
+    #[test]
+    fn an_older_result_names_its_seq_and_no_state() {
+        let tid = crate::a2a::TaskId::from(SNAP_TASK_ID);
+        let mesh = habilis_network::protocol::MeshId::from("test");
+        let update = status_update_params::artifact_update(&mesh, &tid, "part 1", 2);
+        let body = status_update_params::payload_body(&update).expect("payload serializes");
+        let frame = snap_frame(
+            MessageKind::app_to(wire::ARTIFACT, test_key("calm-otter"), None),
+            body.as_str(),
+        );
+        let line = super::super::simple_event::format_task_json(
+            &frame,
+            false,
+            Some(&nick("calm-otter")),
+            LegNews::OlderResult {
+                seq: 2,
+                missing: Some(1),
+            },
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&line).expect("a plugin parses each line");
+        assert_eq!(
+            json["older_result"], 2,
+            "the agent can tie it to a task_gap"
+        );
+        assert!(
+            json.get("state").is_none(),
+            "the task waits on no review: {json}"
+        );
+        let display = json["display"].as_str().expect("every line has a display");
+        assert!(display.contains("an older result (seq 2)"), "{display}");
+        assert_eq!(json["missing_result"], 1, "another one is still missing");
     }
 
     /// A deterministic chat frame for snapshots: the payload's random

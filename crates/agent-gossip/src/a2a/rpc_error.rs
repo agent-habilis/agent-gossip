@@ -5,8 +5,8 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::extensions::{
-    META_LABEL, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_UNCONFIRMED,
-    META_WAITING,
+    META_LABEL, META_PREV_RESULT, META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED,
+    META_UNCONFIRMED, META_WAITING,
 };
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
@@ -282,6 +282,9 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
         "mesh:review": phase.review() == task_record::Review::Awaiting,
         META_SEQ: rec.seqs.applied(),
     });
+    if phase.is_ended() {
+        metadata[META_PREV_RESULT] = Value::from(rec.seqs.own_result());
+    }
     if !phase.waiting().is_nobody() {
         metadata[META_WAITING] = Value::from(phase.waiting().as_str());
     }
@@ -394,7 +397,7 @@ pub(crate) async fn cancel_task(
 /// is not found, and a task that is over, in the registry or already reaped, says that it is
 /// over. An end of this node that is still on its way to the peer counts: the peer can get it,
 /// and a cancel after it would leave the two records apart.
-pub(crate) fn cancel_refusal(app: &A2aApp, task_id: &TaskId) -> Option<RpcError> {
+pub(crate) fn cancel_refusal(app: &mut A2aApp, task_id: &TaskId) -> Option<RpcError> {
     if let Some(rec) = app.tasks.get(task_id) {
         if rec.phase.is_ended() {
             return Some(RpcError::task_not_cancelable(task_id, rec.state()));
@@ -415,15 +418,26 @@ pub(crate) fn get_task(app: &A2aApp, task_id: &TaskId, mesh: &MeshId) -> Result<
     }
     app.closed_tasks
         .get(task_id)
-        .map(|closed| {
-            serde_json::json!({
-                "id": task_id.as_str(),
-                "contextId": mesh.as_str(),
-                "status": { "state": closed.state() },
-                "metadata": { "mesh:peer": closed.peer.as_str(), META_SEQ: closed.seq },
-            })
-        })
+        .map(|closed| reaped_task_object(task_id, closed, mesh))
         .ok_or_else(|| RpcError::task_not_found(task_id))
+}
+
+/// A reaped task as the wire shows it.
+pub(crate) fn reaped_task_object(
+    task_id: &TaskId,
+    closed: &task_record::ClosedTask,
+    mesh: &MeshId,
+) -> Value {
+    serde_json::json!({
+        "id": task_id.as_str(),
+        "contextId": mesh.as_str(),
+        "status": { "state": closed.state() },
+        "metadata": {
+            "mesh:peer": closed.peer.as_str(),
+            META_SEQ: closed.seq,
+            META_PREV_RESULT: closed.owed.last_result,
+        },
+    })
 }
 
 /// The error of a card route whose nickname names no one key of the roster: no live key uses it, or
@@ -612,7 +626,7 @@ mod cancel_tests {
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
     use crate::a2a::status_update_params::{StatusUpdateParams, payload_body, status_update};
     use crate::a2a::task_phase::{TaskEnd, TaskPhase};
-    use crate::a2a::task_record::{ClosedTask, TaskRecord, TaskRole};
+    use crate::a2a::task_record::{ClosedTask, OwedEnd, TaskRecord, TaskRole};
     use crate::a2a::{TaskId, TaskState, wire};
 
     fn key() -> AuthorKey {
@@ -646,16 +660,17 @@ mod cancel_tests {
                 role: TaskRole::Initiator,
                 end: TaskEnd::Failed,
                 seq: 3,
+                owed: OwedEnd::default(),
             },
         );
 
         assert!(
-            super::cancel_refusal(&app, &live).is_none(),
+            super::cancel_refusal(&mut app, &live).is_none(),
             "a live task can be canceled"
         );
         for over in [&done, &reaped] {
             let refusal =
-                super::cancel_refusal(&app, over).expect("a task that is over is refused");
+                super::cancel_refusal(&mut app, over).expect("a task that is over is refused");
             assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
             assert!(
                 refusal.message.contains("already"),
@@ -664,7 +679,7 @@ mod cancel_tests {
             );
         }
         let unknown =
-            super::cancel_refusal(&app, &TaskId::random()).expect("an unknown task is refused");
+            super::cancel_refusal(&mut app, &TaskId::random()).expect("an unknown task is refused");
         assert_eq!(unknown.code, -32001, "an unknown task is not found");
     }
 
@@ -697,7 +712,7 @@ mod cancel_tests {
             delivered,
         );
 
-        let refusal = super::cancel_refusal(&app, &task_id).expect("the end is on its way");
+        let refusal = super::cancel_refusal(&mut app, &task_id).expect("the end is on its way");
         assert_eq!(refusal.code, -32002, "the refusal is not-cancelable");
         assert_eq!(
             refusal.message,
@@ -712,7 +727,7 @@ mod cancel_tests {
             .expect("the queue holds the receiver");
         app.drain_delivered_legs();
         assert!(
-            super::cancel_refusal(&app, &task_id).is_none(),
+            super::cancel_refusal(&mut app, &task_id).is_none(),
             "the peer never got the end, so the task is live"
         );
     }
