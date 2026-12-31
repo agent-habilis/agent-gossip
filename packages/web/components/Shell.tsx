@@ -10,7 +10,7 @@ export interface SideNavItem {
   current?: boolean
 }
 
-/** `docsPage` is the address of the open page of the docs, if one is. */
+/** `docsPage` is the address of the open page of the docs, if one is: only there has the bar a menu. */
 export function SiteNav({ docsPage }: { docsPage?: string }) {
   return (
     <header className="sitebar">
@@ -25,7 +25,7 @@ export function SiteNav({ docsPage }: { docsPage?: string }) {
         <a className="pill" href={DOCS} aria-current={docsPage ? (docsPage === DOCS ? 'page' : 'true') : undefined}>
           Docs
         </a>
-        <SiteMenu page={docsPage} />
+        {docsPage && <SiteMenu page={docsPage} />}
       </nav>
     </header>
   )

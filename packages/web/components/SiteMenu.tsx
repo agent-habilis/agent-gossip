@@ -2,10 +2,11 @@
 import { useEffect, useRef } from 'react'
 
 import { DOC_PAGES, HOME } from '@/landing/links'
-import { closeOnLeave } from '@/landing/menu'
+
+import { closeOnLeave } from './closeOnLeave'
 
 /** The whole menu of a narrow screen: home, and the pages of the docs. */
-export function SiteMenu({ page }: { page?: string }) {
+export function SiteMenu({ page }: { page: string }) {
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => (menu.current ? closeOnLeave(menu.current) : undefined), [])
 

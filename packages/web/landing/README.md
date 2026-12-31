@@ -6,7 +6,7 @@ and `out/404.html` into the static export; `bun run build` does it after
 `bun start` in `packages/`.
 
 - `page.tsx` and `components/`: visage-dom components, rendered to static HTML by `build.tsx`.
-- `client.ts`: the whole script of the page (menu, copy button, demo autoplay).
+- `client.ts`: the whole script of the page (copy button, demo autoplay).
 - `not-found.tsx`: the 404 page.
 - `landing.css`: what only these two pages use. The shared identity is
   `../styles/site.css`, over `../vendor/visage/system.css`.

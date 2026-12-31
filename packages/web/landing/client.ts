@@ -1,14 +1,3 @@
-import { closeOnLeave } from './menu.ts'
-
-const menu = document.querySelector<HTMLDetailsElement>('.site-menu')
-if (menu) {
-  closeOnLeave(menu)
-  // The bar can rest at the bottom of the screen, where the menu would open out of sight.
-  menu.addEventListener('toggle', () => {
-    if (menu.open) menu.querySelector('.site-menu-panel')?.scrollIntoView({ block: 'nearest' })
-  })
-}
-
 const announce = document.querySelector('#copy-status')
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
