@@ -2387,24 +2387,20 @@ mod tests {
     /// The rows of the first box that names a `udp` link, from its top to its bottom, cut to its
     /// columns.
     fn udp_box(shown: &Shown) -> Vec<String> {
-        let rows: Vec<Vec<char>> = frame(shown, (150, 60))
-            .iter()
-            .map(|row| row.chars().collect())
-            .collect();
+        let chars_of = |row: &String| -> Vec<char> { row.chars().collect() };
+        let screen_rows = frame(shown, (150, 60));
+        let rows: Vec<Vec<char>> = screen_rows.iter().map(chars_of).collect();
         let name: Vec<char> = "\u{f0318} udp".chars().collect();
-        let (row, column) = rows
-            .iter()
-            .enumerate()
-            .find_map(|(row, cells)| {
-                let column = cells.windows(name.len()).position(|part| part == name)?;
-                Some((row, column))
-            })
+        let column_in = |cells: &Vec<char>| cells.windows(name.len()).position(|part| part == name);
+        let mut named = rows.iter().enumerate();
+        let (row, column) = named
+            .find_map(|(row, cells)| Some((row, column_in(cells)?)))
             .expect("the selected peer has a link with a box");
         let left = column - 1;
         let top = &rows[row - 1];
         let right = (column..top.len())
             .find(|&at| top[at] == '╮')
-            .expect("a box has a right corner");
+            .expect("no line goes through the corner that closes the top");
         let cut = |cells: &Vec<char>| -> String {
             let part = cells.iter().skip(left).take(right - left + 1);
             part.collect()
@@ -2454,9 +2450,9 @@ mod tests {
         let icons_of = |shown: &Shown, peer: usize| -> Vec<char> {
             let card = card_of(shown, size, peer);
             let cell = |value: i32| usize::try_from(value).expect("a card is on the screen");
-            let rows = frame(shown, size);
-            let rows = rows.iter().skip(cell(card.top)).take(cell(card.height));
-            let inside = rows.flat_map(|row| {
+            let screen_rows = frame(shown, size);
+            let card_rows = &screen_rows[cell(card.top)..cell(card.top + card.height)];
+            let inside = card_rows.iter().flat_map(|row| {
                 let cells = row.chars().skip(cell(card.left));
                 cells.take(cell(card.width))
             });
@@ -2468,7 +2464,11 @@ mod tests {
         for (kind, icon) in KINDS {
             let shown = drawn_with(None, Some(kind));
             assert_eq!(icons_of(&shown, 1), [icon], "{kind:?}");
-            assert_eq!(icons_of(&shown, 0), [], "the observer is on no computer");
+            assert_eq!(
+                icons_of(&shown, 0),
+                [],
+                "an observer only looks: where it runs says nothing of the gossip"
+            );
         }
         assert_eq!(
             icons_of(&drawn_with(None, None), 1),
