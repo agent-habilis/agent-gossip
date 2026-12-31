@@ -17,6 +17,7 @@ use tokio::sync::oneshot::{Receiver, Sender};
 use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
+use crate::a2a::app_clock;
 use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
@@ -365,7 +366,7 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            repair_budget: RepairBudget::new(app_clock::now()),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]
@@ -930,7 +931,7 @@ impl A2aApp {
                 task_id: &returned.id,
                 peer_key,
                 snapshot: returned.snapshot,
-                now: Instant::now(),
+                now: app_clock::now(),
                 answers_latest,
             },
         );

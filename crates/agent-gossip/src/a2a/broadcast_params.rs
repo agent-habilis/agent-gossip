@@ -3,7 +3,6 @@
 //! through it so they cannot drift.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use habilis_network::embed::{EventLoopState, HandlerCtx};
 use habilis_network::ops::blob::{ContentId, OffloadRequest};
@@ -25,6 +24,7 @@ use tokio::sync::oneshot::error::TryRecvError::{Closed, Empty};
 use crate::a2a::a2a_app::{
     A2aApp, A2aResponder, A2aWaiter, DeliveredLeg, FollowUp, Opening, UnsentLeg,
 };
+use crate::a2a::app_clock;
 use crate::a2a::decided::{Decided, first_verdict};
 use crate::a2a::extensions::{META_APPROVE, META_APPROVES_SEQ, META_PREV_RESULT, META_SEQ};
 use crate::a2a::poll_read::PollRead;
@@ -1785,7 +1785,7 @@ pub(crate) fn ingest_own_leg(app: &mut A2aApp, message: &Authored, task_id: &cra
             frame: message,
             task_id,
             mine: true,
-            now: Instant::now(),
+            now: app_clock::now(),
         },
     );
 }
@@ -1864,7 +1864,7 @@ pub(crate) async fn send_shard_repair_requests(
 ) {
     let tickets: Vec<_> = state
         .reassembly_mut()
-        .repair_tickets(Instant::now())
+        .repair_tickets(app_clock::now())
         .collect();
     for ticket in tickets {
         let envelope = serde_json::json!({
@@ -1962,7 +1962,7 @@ fn stamp_send_message(
             (peer.key, name),
             task_record::TaskRole::Initiator,
             TaskPhase::Offered,
-            Instant::now(),
+            app_clock::now(),
         );
         rec.seqs.apply(1);
         rec.label = message["metadata"][META_LABEL]
@@ -2371,7 +2371,7 @@ fn settle_dispatch(
                     &mut app.tasks,
                     &task_id,
                     &peer_key,
-                    (seq, Instant::now()),
+                    (seq, app_clock::now()),
                 );
                 if params["message"]["metadata"][META_APPROVE] == true {
                     task_record::note_approval_sent(&mut app.tasks, &task_id);
