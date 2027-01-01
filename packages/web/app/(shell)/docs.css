@@ -16,14 +16,15 @@
 .docs-side { z-index: 20; display: flex; flex-direction: column; gap: var(--gap); }
 .sidebar { min-height: 0; overflow-y: auto; }
 .toc { overflow-y: auto; }
-.toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
-/* One line down the left, white at the open page. The rows touch, so it is unbroken. */
-.sidebar a { display: block; padding: 7px 16px; border-left: 2px solid var(--separator); color: var(--text-quiet); font-size: var(--size-body); line-height: 21px; text-decoration: none; overflow-wrap: break-word; }
-.sidebar a[aria-current] { border-color: var(--label); color: var(--text-strong); font-weight: 600; }
-/* inside: the list scrolls, and cuts what is out of it */
-.sidebar a:focus-visible { outline-offset: -2px; }
-@media (hover: hover) { .sidebar a:hover { color: var(--text-strong); } }
-@media (forced-colors: active) { .sidebar a[aria-current] { border-color: Highlight; } }
+/* No gap in the second: the line beside its rows is unbroken. */
+.sidebar ul, .toc ul { display: grid; grid-template-columns: minmax(0, 1fr); }
+.sidebar ul { gap: 2px; }
+.sidebar a { display: flex; align-items: center; min-height: 44px; padding: 8px var(--space-3); border-radius: 22px; color: var(--text-quiet); font-size: var(--size-body); line-height: 1.35; text-decoration: none; overflow-wrap: anywhere; }
+@media (hover: hover) { .sidebar a:hover { background: var(--fill4); color: var(--text-strong); } }
+.sidebar a[aria-current] { background: var(--bg2); color: var(--text-strong); font-weight: 600; }
+/* inside: a list that scrolls cuts what is out of it */
+:is(.sidebar, .toc) a:focus-visible { outline-offset: -3px; }
+@media (forced-colors: active) { .sidebar a[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .toc { grid-column: 3; display: grid; gap: var(--space-3); font-size: var(--size-label); }
 .toc a { display: block; padding: 5px var(--space-3); border-left: 2px solid var(--separator); color: var(--text-quiet); text-decoration: none; }
 .toc a:hover { border-color: var(--label); color: var(--text-strong); }
