@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn each_link_of_a_selected_peer_of_a_full_mesh_has_a_box() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         for size in 2..=9 {
             let mesh = full_mesh(size, false, &paths);
             for width in [60, 80, 120] {
@@ -932,7 +932,7 @@ mod tests {
 
     #[test]
     fn a_line_of_the_selected_peer_has_no_stub_to_a_line_of_another() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         let meshes = (2..=9).map(|size| full_mesh(size, false, &paths));
         for topology in meshes.chain([mock::at(60, 9)]) {
             let peers = (0..topology.peers.len()).map(Some);
@@ -979,7 +979,7 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 35] = [
+    const NO_PLACE: [&str; 34] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
@@ -999,7 +999,6 @@ mod tests {
         "mesh 8@60 peer 7 link 26",
         "mesh 8@60 peer 7 link 27",
         "mesh 8@80 peer 6 link 16",
-        "mesh 8@80 peer 7 link 26",
         "mesh 9@120 peer 6 link 18",
         "mesh 9@120 peer 8 link 25",
         "mesh 9@120 peer 8 link 35",
@@ -1019,7 +1018,7 @@ mod tests {
 
     #[test]
     fn a_box_lies_on_another_line_of_the_selected_peer_only_with_no_other_place() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         let meshes = (2..=9).map(|size| (format!("mesh {size}"), full_mesh(size, false, &paths)));
         let mocks = [3, 9, 20].map(|size| (format!("mock {size}"), mock::at(60, size)));
         let mut found = Vec::new();
@@ -2365,7 +2364,8 @@ mod tests {
         (Computer::Tower, '\u{f01c5}'),
         (Computer::Server, '\u{f048b}'),
     ];
-    const UNKNOWN_COMPUTER: char = '\u{f0379}';
+    /// Of the second line of a box, whatever the place.
+    const REACH: char = '\u{f0352}';
 
     /// The mock with peer 1 selected, each link a `udp` one of `place`, and each computer of
     /// `kind`.
@@ -2420,21 +2420,18 @@ mod tests {
     #[test]
     fn a_link_with_a_place_has_a_box_of_4_rows_that_names_it() {
         let places = [
-            (Place::Network, '\u{f0317}', "network"),
-            (Place::Internet, '\u{f01e7}', "internet"),
+            (Place::Local, "local"),
+            (Place::Network, "network"),
+            (Place::Internet, "internet"),
         ];
-        let local = KINDS
-            .iter()
-            .map(|&(kind, icon)| (Place::Local, Some(kind), icon, "local"));
-        let unknown = [(Place::Local, None, UNKNOWN_COMPUTER, "local")];
-        let far = places
-            .iter()
-            .map(|&(place, icon, word)| (place, None, icon, word));
-        for (place, kind, icon, word) in local.chain(unknown).chain(far) {
-            let lines = udp_box(&drawn_with(Some(place), kind));
-            assert_eq!(lines.len(), 4, "{word} {kind:?}: {lines:#?}");
-            let told = format!("{icon} {word}");
-            assert!(lines[2].contains(&told), "{told}: {lines:#?}");
+        let kinds = KINDS.iter().map(|&(kind, _)| Some(kind)).chain([None]);
+        for kind in kinds {
+            for (place, word) in places {
+                let lines = udp_box(&drawn_with(Some(place), kind));
+                assert_eq!(lines.len(), 4, "{word} {kind:?}: {lines:#?}");
+                let told = format!("{REACH} {word}");
+                assert!(lines[2].contains(&told), "{told}: {lines:#?}");
+            }
         }
     }
 
@@ -2456,9 +2453,7 @@ mod tests {
                 let cells = row.chars().skip(cell(card.left));
                 cells.take(cell(card.width))
             });
-            let known = |found: &char| {
-                *found == UNKNOWN_COMPUTER || KINDS.iter().any(|(_, icon)| icon == found)
-            };
+            let known = |found: &char| KINDS.iter().any(|(_, icon)| icon == found);
             inside.filter(known).collect()
         };
         for (kind, icon) in KINDS {
@@ -2478,22 +2473,24 @@ mod tests {
     }
 
     #[test]
-    fn the_title_has_the_icon_of_the_visibility() {
+    fn the_title_has_the_icon_of_the_visibility_on_every_computer() {
         let cases = [
-            (Some(Place::Local), Some(Computer::Mini), '\u{f099f}'),
-            (Some(Place::Local), None, UNKNOWN_COMPUTER),
-            (Some(Place::Network), Some(Computer::Mini), '\u{f0317}'),
-            (Some(Place::Internet), Some(Computer::Mini), '\u{f01e7}'),
-            (None, Some(Computer::Mini), CHAT),
+            (Some(Place::Local), '\u{f0379}'),
+            (Some(Place::Network), '\u{f0317}'),
+            (Some(Place::Internet), '\u{f01e7}'),
+            (None, CHAT),
         ];
-        for (visibility, kind, icon) in cases {
-            let shown = drawn_with(None, kind);
-            let mut topology = (*shown.topology.get()).clone();
-            topology.visibility = visibility;
-            put(&shown, topology);
-            let title = frame(&shown, (150, 60)).swap_remove(0);
-            let wanted = format!("{icon} #misty-harbor");
-            assert!(title.contains(&wanted), "{visibility:?} {kind:?}: {title}");
+        let kinds = KINDS.iter().map(|&(kind, _)| Some(kind)).chain([None]);
+        for kind in kinds {
+            for (visibility, icon) in cases {
+                let shown = drawn_with(None, kind);
+                let mut topology = (*shown.topology.get()).clone();
+                topology.visibility = visibility;
+                put(&shown, topology);
+                let title = frame(&shown, (150, 60)).swap_remove(0);
+                let wanted = format!("{icon} #misty-harbor");
+                assert!(title.contains(&wanted), "{visibility:?} {kind:?}: {title}");
+            }
         }
     }
 
@@ -3215,7 +3212,7 @@ mod tests {
 
     #[test]
     fn a_full_mesh_is_drawn_whole() {
-        for path in [Path::Udp, Path::Relay, Path::Webrtc, Path::UdpRelay] {
+        for path in [Path::Udp, Path::Relay, Path::Webrtc, Path::Multihop] {
             assert_eq!(undrawn_meshes(&[path]), [], "{path:?}");
         }
     }
@@ -3223,7 +3220,7 @@ mod tests {
     #[test]
     fn a_full_mesh_of_several_paths_is_drawn_whole() {
         assert_eq!(
-            undrawn_meshes(&[Path::Udp, Path::Relay, Path::UdpRelay]),
+            undrawn_meshes(&[Path::Udp, Path::Relay, Path::Multihop]),
             [],
             "each path of a peer has its own line"
         );

@@ -461,7 +461,7 @@ fn full_mesh(topology: &Topology) -> Topology {
         .map(|ends| Link {
             ends,
             // The widest name.
-            path: crate::topology::Path::UdpRelay,
+            path: crate::topology::Path::Multihop,
             place: Some(crate::topology::Place::Internet),
             sender: None,
         })

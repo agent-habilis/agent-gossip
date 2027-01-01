@@ -63,21 +63,20 @@ pub(crate) struct TaskReport {
 pub(crate) enum PathKind {
     Udp,
     Webrtc,
+    Multihop,
     Relay,
 }
 
-pub(crate) const PATH_KINDS: usize = 3;
-
 impl PathKind {
-    /// A path that goes through other members is no direct link.
     fn of(label: PathLabel) -> Option<Self> {
         match label {
             PathLabel::Udp => Some(Self::Udp),
             PathLabel::Webrtc => Some(Self::Webrtc),
+            PathLabel::Multihop => Some(Self::Multihop),
             PathLabel::Relay => Some(Self::Relay),
             // `PathLabel` is non_exhaustive, so a kind that the engine adds is not drawn until
             // it is named here.
-            PathLabel::Multihop | _ => None,
+            _ => None,
         }
     }
 }
@@ -85,12 +84,12 @@ impl PathKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LinkReport {
     pub(crate) peer: AuthorKey,
-    /// The paths that are open to it.
-    #[serde(deserialize_with = "known_items")]
-    pub(crate) paths: Vec<PathReport>,
+    /// The path that the data to it takes now.
+    #[serde(flatten)]
+    pub(crate) used: PathReport,
 }
 
-/// An open path of a link. It holds no address.
+/// A path of a link. It holds no address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PathReport {
     pub(crate) path: PathKind,
@@ -104,7 +103,7 @@ pub(crate) struct PathReport {
     pub(crate) place: Option<Place>,
 }
 
-/// An item of a list that does not read, such as a path of an odd word or a link with no key, is
+/// An item of a list that does not read, such as a link with an odd word for its path or no key, is
 /// left out: it does not cost the report, with its tasks.
 fn known_items<'de, Item: DeserializeOwned, Source: Deserializer<'de>>(
     deserializer: Source,
@@ -200,40 +199,44 @@ fn direct_links(state: &EventLoopState) -> Vec<LinkReport> {
     let live = snapshot.peers.iter().filter(|entry| !entry.quiet);
     links_of(live.map(|entry| entry.key), |key| {
         let link = connected.iter().find(|link| link.key == Some(*key))?;
-        Some(link.paths.iter().map(open_path).collect())
+        let open = link.paths.iter().filter_map(open_path).collect();
+        Some((link.path.and_then(PathKind::of), open))
     })
 }
 
-/// A path as the engine tells it: its kind and its place.
-type Open = (PathLabel, Option<Place>);
-
-fn open_path(open: &PeerLinkPath) -> Open {
+/// A path as the engine tells it, when its kind is one that has a name here.
+fn open_path(open: &PeerLinkPath) -> Option<PathReport> {
+    let path = PathKind::of(open.path)?;
     let place = open
         .place
         .and_then(|place| visibility::place_named(place.as_str()));
-    (open.path, place)
+    Some(PathReport { path, place })
 }
+
+/// The path in use and the paths that are open, of the connections to 1 member.
+type Paths = (Option<PathKind>, Vec<PathReport>);
 
 /// The links are found by key: a member chooses its nickname, so 2 members can have one.
 fn links_of(
     members: impl Iterator<Item = AuthorKey>,
-    open: impl Fn(&AuthorKey) -> Option<Vec<Open>>,
+    paths: impl Fn(&AuthorKey) -> Option<Paths>,
 ) -> Vec<LinkReport> {
     let links = members.filter_map(|peer| {
-        let paths = direct_paths(&open(&peer)?)?;
-        Some(LinkReport { peer, paths })
+        let (used, open) = paths(&peer)?;
+        let used = path_in_use(used, &open)?;
+        Some(LinkReport { peer, used })
     });
     links.take(LINKS_MAX).collect()
 }
 
-/// The open paths of a direct link, also to a pinned peer: it has one when it dialed this node.
-fn direct_paths(open: &[Open]) -> Option<Vec<PathReport>> {
-    let direct = open.iter().filter_map(|&(label, place)| {
-        let path = PathKind::of(label)?;
-        Some(PathReport { path, place })
-    });
-    let paths: Vec<PathReport> = direct.collect();
-    (!paths.is_empty()).then_some(paths)
+/// The path of a direct link: the one in use, with its place. There is no direct link while no
+/// path but one through others is open; a pinned peer has one when it dialed this node.
+pub(crate) fn path_in_use(used: Option<PathKind>, open: &[PathReport]) -> Option<PathReport> {
+    let is_direct = open.iter().any(|told| told.path != PathKind::Multihop);
+    let path = used.filter(|_| is_direct)?;
+    let of_kind = open.iter().find(|told| told.path == path);
+    let place = of_kind.and_then(|told| told.place);
+    Some(PathReport { path, place })
 }
 
 fn digest_of(mesh: &MeshId, task: &TaskId) -> String {
@@ -343,14 +346,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use agent_gossip_topology::topology::{Computer, Place};
-    use habilis_network::embed::PathLabel;
     use habilis_network::protocol::{
         AuthorKey, Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
     };
 
     use super::{
-        ENDED_STAYS, LINKS_MAX, LinkReport, Open, PathKind, PathReport, REPLY_MAX_BYTES, TASKS_MAX,
-        TelemetryReport, digest_of, direct_paths, links_of, report,
+        ENDED_STAYS, LINKS_MAX, LinkReport, PathKind, PathReport, REPLY_MAX_BYTES, TASKS_MAX,
+        TelemetryReport, digest_of, links_of, path_in_use, report,
     };
     use crate::a2a::task_phase::TaskPhase;
     use crate::a2a::task_record::{TaskRecord, TaskRole};
@@ -384,11 +386,7 @@ mod tests {
         assert!(!none.contains("computer"), "absent when not known: {none}");
     }
 
-    /// A path with no round trip and no place.
-    fn bare(label: PathLabel) -> Open {
-        (label, None)
-    }
-
+    /// A path with no place.
     fn told(path: PathKind) -> PathReport {
         PathReport { path, place: None }
     }
@@ -409,32 +407,13 @@ mod tests {
     }
 
     #[test]
-    fn an_odd_path_costs_that_path_only() {
-        let read = |paths: serde_json::Value| -> Vec<PathReport> {
-            let link = serde_json::json!({"peer": "a".repeat(64), "paths": paths});
-            let report = serde_json::json!({"tasks": [], "cut": true, "links": [link]});
-            let report: TelemetryReport =
-                serde_json::from_value(report).expect("the rest of the report holds");
-            assert!(report.cut, "what it says beside the path is kept");
-            report
-                .links
-                .into_iter()
-                .flat_map(|told| told.paths)
-                .collect()
-        };
-        let mixed = serde_json::json!([{"path": "pigeon"}, {"path": "udp"}, "relay", 7]);
-        assert_eq!(read(mixed), [told(PathKind::Udp)], "the good one stays");
-        assert_eq!(read(serde_json::json!(["udp", "relay"])), [], "plain words");
-    }
-
-    #[test]
     fn a_link_that_does_not_read_costs_that_link_only() {
-        let good = serde_json::json!({"peer": "a".repeat(64), "paths": [{"path": "udp"}]});
+        let good = serde_json::json!({"peer": "a".repeat(64), "path": "udp"});
         let odd = [
-            serde_json::json!({"peer": "b".repeat(64), "paths": "udp"}),
+            serde_json::json!({"peer": "b".repeat(64), "path": "pigeon"}),
             serde_json::json!({"peer": "c".repeat(64)}),
-            serde_json::json!({"peer": "no key", "paths": []}),
-            serde_json::json!({"paths": []}),
+            serde_json::json!({"peer": "no key", "path": "udp"}),
+            serde_json::json!({"path": "udp"}),
             serde_json::json!("udp"),
         ];
         for link in odd {
@@ -442,45 +421,62 @@ mod tests {
             let report: TelemetryReport =
                 serde_json::from_value(report).expect("the rest of the report holds");
             assert!(report.cut, "what it says beside the links is kept");
-            let paths: Vec<usize> = report.links.iter().map(|told| told.paths.len()).collect();
-            assert_eq!(paths, [1], "only the good one stays beside {link}");
+            let used: Vec<PathReport> = report.links.iter().map(|told| told.used).collect();
+            assert_eq!(
+                used,
+                [told(PathKind::Udp)],
+                "only the good one stays beside {link}"
+            );
         }
     }
 
     #[test]
-    fn a_direct_path_keeps_its_place() {
-        let open = [(PathLabel::Udp, Some(Place::Network))];
-        let wanted = PathReport {
-            path: PathKind::Udp,
-            place: Some(Place::Network),
+    fn a_link_of_a_report_is_its_peer_and_the_path_in_use() {
+        let peer = AuthorKey::from([1; 32]);
+        let used = PathReport {
+            path: PathKind::Relay,
+            place: Some(Place::Internet),
         };
-        assert_eq!(
-            direct_paths(&open),
-            Some(vec![wanted]),
-            "as the engine told"
-        );
+        let written = serde_json::to_value(LinkReport { peer, used }).expect("it serializes");
+        let wanted = serde_json::json!({"peer": peer, "path": "relay", "place": "internet"});
+        assert_eq!(written, wanted, "no list and no address");
     }
 
     #[test]
-    fn a_link_report_names_each_open_direct_path() {
-        let open = [PathLabel::Udp, PathLabel::Multihop, PathLabel::Relay].map(bare);
+    fn the_path_of_a_direct_link_is_the_one_in_use_with_its_place() {
+        let placed = |path, place| PathReport {
+            path,
+            place: Some(place),
+        };
+        let udp = placed(PathKind::Udp, Place::Network);
+        let relay = placed(PathKind::Relay, Place::Internet);
+        let multihop = told(PathKind::Multihop);
+        let open = [udp, multihop, relay];
+        for used in [udp, multihop, relay] {
+            assert_eq!(
+                path_in_use(Some(used.path), &open),
+                Some(used),
+                "{:?} is in use",
+                used.path
+            );
+        }
         assert_eq!(
-            direct_paths(&open),
-            Some(vec![told(PathKind::Udp), told(PathKind::Relay)]),
-            "a path through others is no direct link"
+            path_in_use(Some(PathKind::Multihop), &[multihop]),
+            None,
+            "a path through others alone is no direct link"
         );
-        assert_eq!(direct_paths(&[bare(PathLabel::Multihop)]), None, "no other");
+        assert_eq!(path_in_use(None, &open), None, "nothing is in use");
     }
 
     #[test]
     fn each_member_gets_the_link_of_its_own_key() {
         let (one, two) = (AuthorKey::from([1; 32]), AuthorKey::from([2; 32]));
         let links = links_of([one, two].into_iter(), |key| {
-            (*key == two).then(|| vec![bare(PathLabel::Udp)])
+            (*key == two).then(|| (Some(PathKind::Udp), vec![told(PathKind::Udp)]))
         });
         let only_two = LinkReport {
             peer: two,
-            paths: vec![told(PathKind::Udp)],
+            used: told(PathKind::Udp),
         };
         assert_eq!(links, [only_two], "the first has no link of its own");
     }
@@ -601,7 +597,7 @@ mod tests {
         }
         let link = LinkReport {
             peer: Identity::generate().author_key(),
-            paths: vec![told(PathKind::Udp)],
+            used: told(PathKind::Udp),
         };
         let links = vec![link; LINKS_MAX];
         let reply = report(&tasks, links, &invite_gossip(), now);

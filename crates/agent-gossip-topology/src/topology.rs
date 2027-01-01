@@ -4,17 +4,17 @@ use std::{error, fmt};
 
 use crate::pane::Pane;
 
-/// How two peers with a direct connection reach each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What the data of a direct connection goes over now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Path {
     /// A direct address.
     Udp,
     /// A WebRTC data channel.
     Webrtc,
+    /// Through other members, beside a direct path that is open and not used.
+    Multihop,
     /// Through a relay server.
     Relay,
-    /// Both work, and the connection has not settled on one.
-    UdpRelay,
 }
 
 impl Path {
@@ -22,8 +22,8 @@ impl Path {
         match self {
             Self::Udp => "udp",
             Self::Webrtc => "webrtc",
+            Self::Multihop => "multihop",
             Self::Relay => "relay",
-            Self::UdpRelay => "udp+relay",
         }
     }
 }

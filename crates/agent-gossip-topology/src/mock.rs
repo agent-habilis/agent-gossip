@@ -129,12 +129,12 @@ const SILENCES: [(usize, i32, i32); 2] = [(4, 44, 66), (8, 50, 110)];
 /// The steps in which the daemon does not answer.
 const LOSS: (i32, i32) = (146, 153);
 /// Links that change: the peer, the step, and the path from then on.
-const CHANGES: [(usize, i32, Option<Path>); 4] = [
+const CHANGES: [(usize, i32, Option<Path>); 3] = [
     // Not connected yet.
     (3, 0, None),
     (3, 3, Some(Path::Udp)),
-    (4, 72, Some(Path::UdpRelay)),
-    (4, 80, Some(Path::Udp)),
+    // Over the relay from the start, until it finds a direct way.
+    (4, 72, Some(Path::Udp)),
 ];
 
 /// The ticks of the screen in one step.
@@ -287,8 +287,8 @@ fn latency(path: Path, peer: usize, step: i32) -> i32 {
     let base = match path {
         Path::Udp => 6,
         Path::Webrtc => 31,
+        Path::Multihop => 48,
         Path::Relay => 92,
-        Path::UdpRelay => 48,
     };
     // Changes every third step, by up to a third.
     let peer = i32::try_from(peer).unwrap_or(0);
