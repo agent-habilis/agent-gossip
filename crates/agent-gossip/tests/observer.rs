@@ -1,6 +1,11 @@
 //! Integration tests for the daemon of the dashboard.
 
+use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_gossip_test_fixtures::{
@@ -8,11 +13,70 @@ use agent_gossip_test_fixtures::{
     cli_peers, cli_poll, cli_task_create, cli_task_create_raw, ipc_raw, runtime_base, test_cmd,
     wait_until,
 };
+use rustix::pty::{self, OpenptFlags};
 use serde_json::{Value, json};
 
 const GOODBYE_WAIT: Duration = Duration::from_secs(10);
 /// The window of one count of the asks that a member serves.
 const ASK_WINDOW: Duration = Duration::from_millis(5100);
+
+/// A terminal for a screen: what a user types goes in, and what the screen shows is kept.
+struct Terminal {
+    keys: File,
+    screen: File,
+    shown: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Terminal {
+    fn open() -> Self {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let keys = pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pty is free");
+        pty::grantpt(&keys).expect("it is ours");
+        pty::unlockpt(&keys).expect("it is ours");
+        let name = pty::ptsname(&keys, Vec::new()).expect("a pty has a name");
+        let mut options = File::options();
+        options.read(true).write(true);
+        let screen = options
+            .open(OsStr::from_bytes(name.to_bytes()))
+            .expect("the other side of the pty");
+        let keys = File::from(keys);
+        let shown = Arc::<Mutex<Vec<u8>>>::default();
+        let (mut reader, sink) = (
+            keys.try_clone().expect("a second handle"),
+            Arc::clone(&shown),
+        );
+        // A screen that nobody reads would block.
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(count @ 1..) = reader.read(&mut bytes) {
+                let mut sink = sink.lock().expect("no code under the lock panics");
+                sink.extend_from_slice(&bytes[..count]);
+            }
+        });
+        Self {
+            keys,
+            screen,
+            shown,
+        }
+    }
+
+    fn side(&self) -> Stdio {
+        Stdio::from(self.screen.try_clone().expect("a second handle"))
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.keys
+            .write_all(text.as_bytes())
+            .expect("the pty takes keys");
+    }
+
+    /// Whether the full-screen view opened.
+    fn has_view(&self) -> bool {
+        let shown = self.shown.lock().expect("no code under the lock panics");
+        shown.windows(8).any(|bytes| bytes == b"\x1b[?1049h")
+    }
+}
 
 /// The process that owns an observer, as the screen does.
 fn owner() -> KillOnDrop {
@@ -322,23 +386,46 @@ fn an_observer_ends_when_its_screen_is_killed() {
 fn a_screen_with_its_base_from_the_flag_alone_reaches_its_own_daemon() {
     let (alice, mesh) = Node::create();
     assert!(alice.wait_ready(&mesh), "alice serves");
+    let mut terminal = Terminal::open();
     // A new terminal of a user has no variable that names the base: the flag is all it gets.
-    let mut screen = Command::new(bin());
-    screen.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
-    screen.arg("--runtime-base").arg(runtime_base());
-    screen.args(["dash", &mesh]).stdin(Stdio::null());
-    let output = screen.output().expect("the command failed to spawn");
+    let mut command = Command::new(bin());
+    command.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
+    command.arg("--runtime-base").arg(runtime_base());
+    command.args(["dash", &mesh]);
+    command.stdin(terminal.side()).stdout(terminal.side());
+    let screen = command.spawn().expect("the binary under test is built");
+    let screen = RefCell::new(KillOnDrop::new(screen));
 
-    let said = String::from_utf8_lossy(&output.stderr);
     assert!(
-        said.contains("must be a terminal"),
-        "its daemon answered, and only the missing terminal stops it: {said}"
+        becomes(CONNECT_TIMEOUT, || terminal.has_view()),
+        "its daemon answered, so the view opens"
     );
+    terminal.type_in("q");
+    let has_quit = || {
+        let status = screen.borrow_mut().try_wait();
+        status.is_ok_and(|status| status.is_some())
+    };
+    assert!(becomes(GOODBYE_WAIT, has_quit), "q ends the screen");
     assert!(
         becomes(GOODBYE_WAIT, || !cli_peers(&mesh, &alice.nickname)
             .contains("observer-")),
         "no observer stays behind"
     );
+}
+
+#[test]
+fn a_screen_with_no_terminal_ends_before_it_joins() {
+    let (alice, mesh) = Node::create();
+    assert!(alice.wait_ready(&mesh), "alice serves");
+    let output = test_cmd()
+        .args(["dash", &mesh])
+        .output()
+        .expect("the command failed to spawn");
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("needs a terminal"), "got: {said}");
+    let roster = cli_peers(&mesh, &alice.nickname);
+    assert!(!roster.contains("observer"), "nobody came: {roster}");
 }
 
 #[test]
@@ -467,27 +554,19 @@ fn a_gossip_with_a_password_lets_no_screen_in_without_it() {
 
 #[test]
 fn a_screen_refused_for_its_password_says_why_and_no_more() {
-    use std::io::Write as _;
-
     let (alice, mesh) = Node::create_args("observed-refusal", &["--password=pw"], &[]);
     assert!(alice.wait_ready(&mesh), "alice serves");
+    let mut terminal = Terminal::open();
     let mut command = Command::new(bin());
     command.args(["dash", &mesh, "--password-stdin"]);
-    command.stdin(Stdio::piped());
     // With a backtrace on, as in CI, the error has its stack after the message.
     command
         .env("RUST_BACKTRACE", "0")
         .env_remove("RUST_LIB_BACKTRACE");
-    let mut screen = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary under test is built");
-    let mut stdin = screen.stdin.take().expect("the input is piped");
-    stdin
-        .write_all(b"wrong\n")
-        .expect("the screen reads its input");
-    drop(stdin);
+    command.stdin(terminal.side()).stdout(terminal.side());
+    command.stderr(Stdio::piped());
+    let screen = command.spawn().expect("the binary under test is built");
+    terminal.type_in("wrong\n");
     let output = screen.wait_with_output().expect("a refused screen ends");
 
     assert_eq!(
