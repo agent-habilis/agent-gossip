@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 
 const read = (path: string) => readFileSync(new URL(`./logo-source/${path}.svg`, import.meta.url), 'utf8')
 
-// For the small and the faint drawings: whole units of the 1024 tile cut the path
-// data by a third. The large balloons of the hero keep their decimals, because
+// For the mark and the faint drawings: whole units of the 1024 tile cut the path
+// data by a third. The hero, the app icon and the favicon keep their decimals, because
 // without them the curves have visible corners on a dense screen.
 const round = (svg: string) => svg.replace(/ d="[^"]*"/g, (path) => path.replace(/-?\d+\.\d+/g, (n) => String(Math.round(Number(n)))))
 
@@ -52,22 +52,19 @@ export function crowd(): string {
   return art('crowd', '0 0 720 640', shape + balloons.join(''), ' preserveAspectRatio="xMaxYMid slice"')
 }
 
-const path = (name: string) => / d="([^"]*)"/.exec(round(read(`dark/${name}`)))?.[1] ?? ''
+const path = (name: string) => / d="([^"]*)"/.exec(read(`dark/${name}`))?.[1] ?? ''
 
-// At 16 px the pair is drawn edge to edge with larger eyes, so they survive.
+// The balloon of the app icon, redrawn for 16 px: 64 units are 1 pixel there, and an eye is 2 by 3 of them.
 // The dark tile holds its contrast on a light and on a dark tab bar.
 function favicon(): string {
-  const eyes = (x: number, y: number, width: number, height: number) =>
-    `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${width / 2}"/>`
-  const front = eyes(362, 488, 80, 132) + eyes(516, 488, 80, 132)
-  const back = eyes(660, 286, 58, 98) + eyes(756, 286, 58, 98)
-  const pair = `<path fill="#b27b02" d="${path('3-partner')}"/><path fill="#ffd000" d="${path('4-hero')}"/><g fill="#1c1c1e">${front}${back}</g>`
-  return file('0 0 1024 1024', `<rect width="1024" height="1024" rx="230" fill="#1c1c1e"/><g transform="translate(512 517) scale(1.22) translate(-543.5 -527.5)">${pair}</g>`)
+  const eye = (x: number) => `<rect x="${x}" y="320" width="128" height="192" rx="56" fill="#1c1c1e"/>`
+  const balloon = `<path fill="#ffd000" transform="translate(512 512) scale(1.6) translate(-421 -604)" d="${path('4-hero')}"/>`
+  return file('0 0 1024 1024', `<rect width="1024" height="1024" rx="230" fill="#1c1c1e"/>${balloon}${eye(448)}${eye(704)}`)
 }
 
 export const files = (): Record<string, string> => ({
-  'logo/app-icon.svg': round(read('app-icon/ghosts-light')),
-  'logo/app-icon-dark.svg': round(read('app-icon/ghosts-dark')),
+  'logo/app-icon.svg': read('app-icon/balloon-light'),
+  'logo/app-icon-dark.svg': read('app-icon/balloon-dark'),
   // No tile. The yellow and amber of the dark version hold on a dark ground.
   'logo/mark.svg': file('130 179 827 697', `${layer('dark/3-partner', 'p')}${layer('dark/4-hero', 'h')}`),
   'favicon.svg': favicon(),

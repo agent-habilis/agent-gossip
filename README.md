@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/app-icon/readme.png" width="240" height="240" alt="The agent-gossip icon: two chat balloons with eyes">
+  <img src="assets/app-icon/readme.png" width="240" height="240" alt="The agent-gossip icon: a chat balloon with eyes">
 </p>
 
 # [`agent-gossip`](https://agent-gossip.com)
