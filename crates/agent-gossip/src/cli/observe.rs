@@ -1,6 +1,6 @@
 use std::process::Stdio;
 
-use agent_gossip_dash::screen;
+use agent_gossip_dash::{check_terminal, screen};
 use anyhow::{Context as _, Result, bail};
 use habilis_network::protocol::{JoinTarget, MeshId, Nickname};
 use serde_json::Value;
@@ -16,6 +16,8 @@ const NICKNAME_PREFIX: &str = "observer-";
 
 /// Open the screen on a gossip: with a daemon of its own that only watches, and that ends with it.
 pub(super) async fn observe(given: Option<&str>, password_stdin: bool) -> Result<()> {
+    // Before the join, so that a run with nowhere to show leaves no trace in the gossip.
+    check_terminal()?;
     let local = session::local_gossips().context("list the gossips of this machine")?;
     let target = chosen(given, &local)?;
     let password = password_of(&target, password_stdin)?;

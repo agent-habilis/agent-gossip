@@ -17,6 +17,9 @@ unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
-crossterm = "0.29"
+# `use-dev-tty`: with a pipe on stdin the keys come from `/dev/tty`, which the kqueue of macOS
+# cannot watch.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+signal-hook = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"

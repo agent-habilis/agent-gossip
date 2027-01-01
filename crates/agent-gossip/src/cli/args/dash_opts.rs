@@ -7,7 +7,8 @@ pub(crate) struct DashOpts {
     #[arg(value_name = "GOSSIP", conflicts_with = "mock")]
     pub target: Option<String>,
 
-    /// Read the password of the gossip from stdin
+    /// Read the password of the gossip from stdin. The keys of the view then come from the terminal
+    /// (`/dev/tty`)
     #[arg(long, conflicts_with = "mock")]
     pub password_stdin: bool,
 
