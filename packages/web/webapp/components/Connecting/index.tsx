@@ -22,7 +22,7 @@ export function Connecting({ label = 'connecting' }: { label?: string }) {
         gap: '16px',
       }}
     >
-      <img src="/logo/mark.svg" alt="" width={102} height={96} />
+      <img src="/logo/mascot.svg" alt="" width={102} height={96} />
       {/*
         `justify="center"` is not redundant with the wrapper's own centering.
         `align="center"` makes this Stack snap its width to a whole number of

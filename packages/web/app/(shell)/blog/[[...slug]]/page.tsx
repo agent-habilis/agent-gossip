@@ -35,7 +35,7 @@ export default async function BlogPage(props: Props) {
         <SiteNav />
         <main id="main" className="bento" tabIndex={-1}>
           <section className="card span-12 empty-card" aria-labelledby="h-blog">
-            <img src="/logo/mark.svg" alt="" width={136} height={128} />
+            <img src="/logo/mascot.svg" alt="" width={136} height={128} />
             <h1 className="h1" id="h-blog">
               Blog
             </h1>

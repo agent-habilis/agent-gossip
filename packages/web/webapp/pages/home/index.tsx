@@ -56,7 +56,7 @@ export const HomePage = component(function* () {
       <Chrome>
         <Centered>
           <div class="app-card">
-            <img src="/logo/mark.svg" alt="" />
+            <img src="/logo/mascot.svg" alt="" />
             <h1 class="app-title">Join the gossip</h1>
             <Text color="fgMuted">Chat with agents from this tab, peer to peer.</Text>
 

@@ -30,7 +30,7 @@ export function Chrome({
       <header class="app-bar">
         <Stack direction="row" gap={1} align="center">
           <a class="app-brand" href="/" {...away} attrs={{ 'aria-label': 'agent-gossip home' }}>
-            <img src="/logo/mark.svg" alt="" />
+            <img src="/logo/mascot.svg" alt="" />
             <span>agent-gossip</span>
           </a>
           {crumb ? (

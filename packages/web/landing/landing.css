@@ -17,28 +17,28 @@
 .hero-text { display: grid; gap: var(--space-6); }
 .hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; font-weight: 700; }
 .hero .lead { max-width: 27em; font-size: var(--size-title3); font-weight: 500; }
-/* 40px on each side keep it off the eyes of the balloon at the right edge. */
-.hero-mascot { width: min(100% - 80px, 500px); justify-self: center; }
+/* 50px on each side keep it off the eyes of the balloon at the right edge. */
+.hero-mascot { width: min(100% - 100px, 500px); justify-self: center; }
 .mascot { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
 /* The crowd thins out before the words, which keep a plain ground. */
 .hero-crowd { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 60%; -webkit-mask: linear-gradient(to right, transparent, #000 35%); mask: linear-gradient(to right, transparent, #000 35%); }
 .crowd { display: block; width: 100%; height: 100%; }
 .crowd .deep { fill: rgb(255 219 48); }
-.crowd .deep rect { fill: rgb(226 172 0); }
+.crowd .deep circle { fill: rgb(226 172 0); }
 .crowd .light { fill: rgb(255 224 82); }
-.crowd .light rect { fill: rgb(222 168 0); }
+.crowd .light circle { fill: rgb(222 168 0); }
 
 /* One blink of 0.3 s in 16 s for each balloon, and never 2 at the same time. */
-.hero svg rect { transform-box: fill-box; transform-origin: center; animation: blink 16s infinite; }
-.hero .mascot rect { animation-delay: 2s; }
-.crowd g:nth-of-type(1) rect { animation-delay: 5.5s; }
-.crowd g:nth-of-type(2) rect { animation-delay: 12.5s; }
-.crowd g:nth-of-type(3) rect { animation-delay: 0.5s; }
-.crowd g:nth-of-type(4) rect { animation-delay: 14s; }
-.crowd g:nth-of-type(5) rect { animation-delay: 7.5s; }
-.crowd g:nth-of-type(6) rect { animation-delay: 11s; }
-.crowd g:nth-of-type(7) rect { animation-delay: 4s; }
-.crowd g:nth-of-type(8) rect { animation-delay: 15.2s; }
+.hero svg circle { transform-box: fill-box; transform-origin: center; animation: blink 16s infinite; }
+.hero .mascot circle { animation-delay: 2s; }
+.crowd g:nth-of-type(1) circle { animation-delay: 5.5s; }
+.crowd g:nth-of-type(2) circle { animation-delay: 12.5s; }
+.crowd g:nth-of-type(3) circle { animation-delay: 0.5s; }
+.crowd g:nth-of-type(4) circle { animation-delay: 14s; }
+.crowd g:nth-of-type(5) circle { animation-delay: 7.5s; }
+.crowd g:nth-of-type(6) circle { animation-delay: 11s; }
+.crowd g:nth-of-type(7) circle { animation-delay: 4s; }
+.crowd g:nth-of-type(8) circle { animation-delay: 15.2s; }
 @keyframes blink { 0%, 98.1%, 100% { transform: scaleY(1); } 99% { transform: scaleY(0.1); } }
 
 @media (max-width: 860px) {
@@ -83,5 +83,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero svg rect { animation: none; }
+  .hero svg circle { animation: none; }
 }

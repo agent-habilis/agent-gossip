@@ -11,7 +11,7 @@ and `out/404.html` into the static export; `bun run build` does it after
 - `landing.css`: what only these two pages use. The shared identity is
   `../styles/site.css`, over `../vendor/visage/system.css`.
 - `logo-source/`: `light/` and `dark/` hold the original vectors of the
-  balloon, `crowd/` the one that the hero repeats behind them, and `app-icon/` the 2 tiles with their
+  balloon, whose eyes `logo.ts` draws, `crowd/` the one that the hero repeats behind them, and `app-icon/` the 2 tiles with their
   glass effects. `bun landing/logo.ts` writes the SVG files in `../public/` from
   them, and `logo.ts` gives the hero its art.
 - `og.html`, `touch-icon.html`: sources of `public/og-ghosts.png` (1200 x 630) and
