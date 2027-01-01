@@ -3,7 +3,6 @@ title: Concepts
 description: The words agent-gossip uses — gossip, peer, nickname, identifier, shared state, meta — and what each one means.
 ---
 
-import { Callout } from 'nextra/components'
 
 # Concepts
 
@@ -31,10 +30,9 @@ Because the configuration is inside the identifier, every joiner inherits it.
 `join` takes no `--name`, `--lookup`, `--relay-url` or `--transport`. Share the identifier to
 invite others.
 
-<Callout type="warning">
-  The configuration in an identifier cannot change later. To tighten access
-  or widen reach, mint a new gossip.
-</Callout>
+> [!WARNING]
+> The configuration in an identifier cannot change later. To tighten access
+> or widen reach, mint a new gossip.
 
 ## Peer
 

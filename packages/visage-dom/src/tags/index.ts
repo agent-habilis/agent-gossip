@@ -37,8 +37,10 @@ export function tag(name: string) {
 /** SVG elements need a namespace; `svg.circle(...)` marks them for the renderer. */
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
-export const svg: Record<string, (...args: unknown[]) => ElementNode<string>> = new Proxy(
-  Object.create(null) as Record<string, (...args: unknown[]) => ElementNode<string>>,
+type SvgTags = { readonly [Name in keyof SVGElementTagNameMap]: (...args: unknown[]) => ElementNode<string> }
+
+export const svg: SvgTags = new Proxy(
+  Object.create(null) as SvgTags,
   {
     get(_t, prop: string | symbol) {
       if (typeof prop !== 'string') return undefined

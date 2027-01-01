@@ -167,7 +167,8 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
         {/* The transcript scrolls; the bar above and composer below do not. */}
         <div
           data-transcript=""
-          style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '1ch 2ch' }}
+          attrs={{ role: 'log', 'aria-label': 'messages' }}
+          style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '2ch' }}
         >
           {roster.length === 0 && log.length === 0 ? <Invite mesh={mesh} /> : null}
           {keyed(
@@ -184,10 +185,11 @@ export const Room = component<{ mesh: string; nickname?: string }>(function* (pr
           )}
         </div>
 
-        <div style={{ flexShrink: 0, padding: '1ch 2ch', borderTop: `1px solid ${t.border}` }}>
+        <div class="app-composer" style={{ borderTop: `1px solid ${t.border}` }}>
           <Input
             autofocus
             data-field="composer"
+            attrs={{ 'aria-label': 'message' }}
             placeholder="say something"
             oninput={(event: Event) => {
               typed = (event.target as HTMLInputElement).value

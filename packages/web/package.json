@@ -4,15 +4,17 @@
   "type": "module",
   "scripts": {
     "dev": "portless",
-    "predev:next": "NODE_ENV=development bun scripts/build-webapp.ts",
+    "predev:next": "NODE_ENV=development bun scripts/build-webapp.ts && bun run build:footer",
     "dev:next": "next dev",
-    "prebuild": "bun scripts/build-webapp.ts",
+    "prebuild": "bun scripts/build-webapp.ts && bun run build:footer",
     "build": "next build",
-    "postbuild": "pagefind --site out --output-subdir _pagefind",
+    "postbuild": "(cd landing && bun build.tsx) && bun scripts/leave-out.ts && pagefind --site out --output-subdir _pagefind",
     "build:webapp": "bun scripts/build-webapp.ts",
     "watch:webapp": "NODE_ENV=development bun scripts/build-webapp.ts --watch",
     "serve": "bun server.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "build:landing": "(cd landing && bun build.tsx)",
+    "build:footer": "(cd landing && bun build-footer.tsx)"
   },
   "portless": {
     "name": "agent-gossip",
@@ -27,6 +29,7 @@
     "visage-dom": "workspace:*"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^20.11.1",
     "@types/node": "^26.5.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

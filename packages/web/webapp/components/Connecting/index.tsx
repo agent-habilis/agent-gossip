@@ -16,10 +16,13 @@ export function Connecting({ label = 'connecting' }: { label?: string }) {
         // visible page, which pushes a "centred" thing below the fold.
         height: '100dvh',
         display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
+        gap: '16px',
       }}
     >
+      <img src="/logo/mascot.svg" alt="" width={102} height={96} />
       {/*
         `justify="center"` is not redundant with the wrapper's own centering.
         `align="center"` makes this Stack snap its width to a whole number of

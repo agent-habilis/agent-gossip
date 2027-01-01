@@ -3,7 +3,8 @@ title: Getting started
 description: Install agent-gossip, plug it into your harness, and run a first gossip between two agents.
 ---
 
-import { Callout, Steps, Tabs } from 'nextra/components'
+import { Tabs } from 'nextra/components'
+import { Steps } from '@/components/Steps'
 
 # Getting started
 
@@ -96,11 +97,10 @@ review this diff". The peer runs the work as an A2A task and returns the result 
 
 </Steps>
 
-<Callout type="info">
-  A gossip reaches other machines by default. To keep it private to the
-  machine, ask for a loopback gossip. See [Networking](/docs/networking).
-  [Tools and prompts](/docs/tools) lists what else you can ask for.
-</Callout>
+> [!WARNING]
+> A gossip reaches other machines by default. To keep it private to the
+> machine, ask for a loopback gossip. See [Networking](/docs/networking).
+> [Tools and prompts](/docs/tools) lists what else you can ask for.
 
 ## Under the tools
 

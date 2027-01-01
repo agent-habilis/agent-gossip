@@ -1,0 +1,168 @@
+/* agent-gossip over visage (vendor/visage/system.css): white and grays in place of
+   the system blue, which only a link in text keeps, and yellow only for the hero
+   and the mascot. What every page shares: the landing page, the docs, the blog and the 404 page. Overrides only:
+   the vendored copy stays as it is upstream. */
+
+:root {
+  /* The colour of the site: the hero and the mascot, and nothing else. A new place
+     for it is a decision, so it names this one. --accent is neutral. */
+  --brand: rgb(255 208 0);
+  --accent: var(--label);
+  --accent-hover: rgb(218 218 222);
+  --accent-press: rgb(190 190 196);
+  --on-accent: rgb(23 23 26);
+  --focus: var(--label);
+  /* A link in text, and the line under it. Not the links of a menu, a list of
+     pages, a button or the footer. */
+  --link: var(--blue);
+  --link-line: color-mix(in srgb, var(--link) 50%, transparent);
+  --selection: var(--gray2);
+  /* glass casts no shadow; not `none`, which voids the edge listed with it */
+  --glass-shadow: 0 0 transparent;
+  /* where the bar and the gap under it end: side lists and links to a heading start here */
+  --under-bar: calc(var(--gap) + var(--bar-h) + var(--gap));
+}
+/* The text styles of Apple's Human Interface Guidelines for iOS, by their names and in points:
+   a size, and a line height as line / size. A style is taken whole. The same names and values
+   as in the design system, whose older copy here has sizes with other lines; `:root:root`,
+   because that copy sets its sizes on [data-scale]. */
+:root:root {
+  --type-large-title: calc(34rem / 17); --type-large-title-line: calc(41 / 34);
+  --type-title-1: calc(28rem / 17); --type-title-1-line: calc(34 / 28);
+  --type-title-2: calc(22rem / 17); --type-title-2-line: calc(28 / 22);
+  --type-title-3: calc(20rem / 17); --type-title-3-line: calc(25 / 20);
+  --type-headline: calc(17rem / 17); --type-headline-line: calc(22 / 17);
+  --type-body: calc(17rem / 17); --type-body-line: calc(22 / 17);
+  --type-subhead: calc(15rem / 17); --type-subhead-line: calc(20 / 15);
+  --type-footnote: calc(13rem / 17); --type-footnote-line: calc(18 / 13);
+  --type-caption-1: calc(12rem / 17); --type-caption-1-line: calc(16 / 12);
+  --type-caption-2: calc(11rem / 17); --type-caption-2-line: calc(13 / 11);
+  /* a long passage: 2 points more */
+  --type-body-loose: calc(24 / 17);
+  --size-h1: var(--type-large-title);
+  --size-h2: var(--type-title-1);
+  --size-h3: var(--type-title-2);
+  --size-title3: var(--type-title-3);
+  --size-lead: var(--type-body); --line-lead: var(--type-body-line);
+  /* the second line of a row, and the description in a box */
+  --type-second: var(--type-subhead); --type-second-line: var(--type-subhead-line);
+  --size-body: var(--type-second); --line-body: var(--type-second-line);
+  --size-label: var(--type-footnote);
+  --size-caption: var(--type-caption-1);
+  --size-caption2: var(--type-caption-2);
+  --lh-body: var(--type-subhead-line);
+  /* the system font brings its own letter spacing */
+  --tracking-title: 0;
+}
+/* On a touch screen the root is the text size that the reader has set on iOS, and all sizes
+   follow it. Without this, data-scale="ios" keeps the root at 17px. */
+@media (pointer: coarse) {
+  @supports (font: -apple-system-body) { :root:root { font: -apple-system-body; } }
+}
+.site { --line-body: var(--line-lead); }
+.h1 { line-height: var(--type-large-title-line); }
+.h2 { line-height: var(--type-title-1-line); font-weight: 700; }
+.h3 { line-height: var(--type-title-2-line); font-weight: 700; }
+.title3 { line-height: var(--type-title-3-line); }
+.lead { line-height: var(--type-body-loose); }
+:is(.label, .eyebrow, .kicker) { line-height: var(--type-footnote-line); }
+:is(.btn, .pill, .field, .sitebar-name) { line-height: var(--type-body-line); }
+.btn--sm { line-height: var(--line-body); }
+.mono { font-size: inherit; }
+::selection { background: var(--selection); color: var(--label); }
+/* 2px away: the dark ground between shows the outline on a white button too. */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* All glass is that of the bars of Safari on iOS 27, measured on a screenshot: 40%
+   of the page comes through, over a dark gray, with a small blur. The gray is in the
+   fill and not in the filter: the browser paints the filter later than the page, and
+   until then a bar with no fill is black. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root { --glass-fill: rgb(33 33 33 / 0.605); --glass-blur: blur(4px) saturate(1.22); }
+}
+/* Solid again, as in the design system, whose own rules for this come before the
+   one above. A list, and no "not" around that one: Safari does not know the first
+   query, and then takes neither it nor its opposite as true. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) { :root { --glass-fill: var(--gray6); --glass-blur: none; } }
+html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
+.site { --pad: 32px; }
+/* Above all that scrolls: the side menu is at 20, the search results at 30. */
+/* The page has the gap above its first box, and the bar sticks at the same gap: a
+   bar that comes first does not move. No safe area in it: Safari puts the page under
+   its own bar, and still gives an inset when that bar is folded. */
+.sitebar { z-index: 40; top: var(--gap); padding: 0; }
+.brand-mark { width: 36px; height: 34px; }
+.sitebar-box > .pill { color: var(--text-quiet); }
+.sitebar-box > .pill[aria-current] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
+@media (hover: hover) { .sitebar-box > .pill:hover { color: var(--text-strong); } }
+/* The name and the 2 links take 356px with the normal gaps, and 320px with these. */
+@media (max-width: 355px) { .sitebar-box { gap: 2px; } .sitebar-box > .pill { padding-inline: 6px; } }
+/* A reader with large text on a phone: the mascot stands for the name, and the links fit.
+   In rem of a container query, which follows the text size; that of a media query does not. */
+@container page (max-width: 16rem) { .sitebar-box:not(:has(> .site-menu)) > .sitebar-name { width: 36px; overflow: hidden; } }
+
+/* The main button is white, and visage shows hover and press with a white veil. */
+@media (hover: hover) { .btn--primary:hover { background: var(--accent-hover); } }
+.btn--primary:active { background: var(--accent-press); }
+
+/* 1, 2, 3 and not 01, 02, 03. This can go with the next copy of visage. */
+.numbered > *::before { content: counter(num); }
+
+/* ---- the menu of the docs, which is all that their bar has on a narrow screen ---- */
+.site-menu { display: none; position: relative; }
+.site-menu > summary { list-style: none; }
+.site-menu > summary::-webkit-details-marker { display: none; }
+.site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: min(16rem, 100vw - 2 * var(--margin)); max-height: calc(100dvh - var(--under-bar) - var(--gap)); overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); }
+/* One list, with the pages of the docs indented under Docs. */
+.site-menu-group { display: grid; gap: 2px; }
+.site-menu-panel .pill { display: flex; min-height: 44px; }
+.site-menu-group .pill { padding-left: calc(var(--space-3) + 1.1rem); }
+/* The same breakpoint as the side menu of the docs (app/(shell)/docs.css). */
+@media (max-width: 720px) {
+  .sitebar-box:has(> .site-menu) > .pill { display: none; }
+  .site-menu { display: block; }
+  /* A blur inside a blurred box does not see the page. So the glass of the bar
+     goes on a layer of its own, and the menu that opens from the bar has its own. */
+  .sitebar-box:has(> .site-menu) { position: relative; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+  .sitebar-box:has(> .site-menu)::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
+}
+a:not([class]) { color: var(--link); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
+a:not([class]):hover { text-decoration-color: currentColor; }
+
+/* ---- a card that is all the page has: 404, a blog with no posts ---- */
+.empty-card { display: grid; justify-items: center; gap: var(--space-5); padding-block: var(--space-8); text-align: center; }
+
+/* ---- the page: its footer (vendor/visage/site-footer.tsx) is at least at the bottom of the screen ---- */
+.site { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding-top: var(--gap); padding-bottom: env(safe-area-inset-bottom); }
+.site > :is(main, .docs) { flex: 1 0 auto; align-content: start; }
+
+/* No transition until the page has loaded. A browser can work out its own colours before this
+   sheet is there, and then it would fade from them to ours. pageLoaded.ts sets data-loaded, and
+   with no script only the transitions are missing. */
+:root:not([data-loaded]) *, :root:not([data-loaded]) *::before, :root:not([data-loaded]) *::after { transition: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; }
+}
+
+/* Lucide symbols (public/icons/), in the place of visage's SF Symbols. */
+.i-arrow-left { --i: url("/icons/arrow-left.svg"); }
+.i-arrow-right { --i: url("/icons/arrow-right.svg"); }
+.i-book-open { --i: url("/icons/book-open.svg"); }
+.i-brain { --i: url("/icons/brain.svg"); }
+.i-copy { --i: url("/icons/copy.svg"); }
+.i-database { --i: url("/icons/database.svg"); }
+.i-git-branch { --i: url("/icons/git-branch.svg"); }
+.i-key-round { --i: url("/icons/key-round.svg"); }
+.i-lock { --i: url("/icons/lock.svg"); }
+.i-map-pin { --i: url("/icons/map-pin.svg"); }
+.i-menu { --i: url("/icons/menu.svg"); }
+.i-monitor-smartphone { --i: url("/icons/monitor-smartphone.svg"); }
+.i-network { --i: url("/icons/network.svg"); }
+.i-play { --i: url("/icons/play.svg"); }
+.i-plug { --i: url("/icons/plug.svg"); }
+.i-puzzle { --i: url("/icons/puzzle.svg"); }
+.i-search { --i: url("/icons/search.svg"); }
+.i-trending-up { --i: url("/icons/trending-up.svg"); }
+.i-x { --i: url("/icons/x.svg"); }

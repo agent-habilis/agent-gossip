@@ -22,7 +22,8 @@ function pagefind(): Promise<Pagefind> {
 
 export function Search() {
   const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<Hit[] | 'error'>([])
+  // With the query they answer: until the next answer comes, the list shows the last one.
+  const [found, setFound] = useState<{ query: string; hits: Hit[] | 'error' }>()
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -34,9 +35,10 @@ export function Search() {
       try {
         const { results } = await (await pagefind()).search(query)
         const data = await Promise.all(results.slice(0, 8).map((result) => result.data()))
-        if (!stale) setHits(data.map((item) => ({ url: item.url, title: item.meta.title ?? item.url, excerpt: item.excerpt })))
+        const hits = data.map((item) => ({ url: item.url, title: item.meta.title ?? item.url, excerpt: item.excerpt }))
+        if (!stale) setFound({ query, hits })
       } catch {
-        if (!stale) setHits('error')
+        if (!stale) setFound({ query, hits: 'error' })
       }
     }, 150)
     return () => {
@@ -55,44 +57,59 @@ export function Search() {
   }, [open])
 
   return (
-    <div className="search" ref={root}>
-      <input
-        ref={input}
-        type="search"
-        placeholder="Search docs"
-        aria-label="Search docs"
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value)
-          setOpen(true)
-        }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}
-      />
-      {/* Our own clear button: the browser's sits on the right, under the
-          right-aligned text. A text glyph, like every icon on the site. */}
-      {query && (
-        <button
-          type="button"
-          className="search-clear"
-          aria-label="Clear search"
-          onClick={() => {
-            setQuery('')
-            input.current?.focus()
+    <div
+      className="docs-search"
+      ref={root}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return
+        // In this order: the focus handler opens the list, and the last call wins.
+        input.current?.focus()
+        setOpen(false)
+      }}
+      // A null target is a click that gave no focus (Safari): the pointer handler has it.
+      onBlur={(event) => event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && setOpen(false)}
+    >
+      <label className="field field--block">
+        <span className="i i-search" aria-hidden="true" />
+        <input
+          ref={input}
+          type="search"
+          placeholder="Search docs"
+          aria-label="Search docs"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setOpen(true)
           }}
-        >
-          ×
-        </button>
-      )}
-      {open && query.trim() && (
-        <div className="search-results" role="listbox">
-          {hits === 'error' ? (
+          onFocus={() => setOpen(true)}
+        />
+        {/* Our own clear button, as the browser's differs in each one. */}
+        {query && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Clear search"
+            onClick={() => {
+              setQuery('')
+              input.current?.focus()
+            }}
+          >
+            <span className="i i-x" aria-hidden="true" />
+          </button>
+        )}
+      </label>
+      <p className="visually-hidden" role="status">
+        {open && found?.query === query && found.hits !== 'error' ? `${found.hits.length} results` : ''}
+      </p>
+      {open && query.trim() && found && (
+        <div className="search-results">
+          {found.hits === 'error' ? (
             <p>Search works on the built site.</p>
-          ) : hits.length === 0 ? (
+          ) : found.hits.length === 0 ? (
             <p>No results.</p>
           ) : (
             <ul>
-              {hits.map((hit) => (
+              {found.hits.map((hit) => (
                 <li key={hit.url}>
                   <a href={hit.url}>{hit.title}</a>
                   {/* Pagefind's own excerpt, from our own index: text with <mark>. */}

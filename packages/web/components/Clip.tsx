@@ -1,9 +1,6 @@
 'use client'
 import { useRef, useState } from 'react'
 
-// The design system's button. Imported here as well as by the primitive
-// roots: the Nextra docs render clips too and load no primitive elements.
-import '../styles/primitive/button.css'
 import './Clip.css'
 
 interface Props {
@@ -67,7 +64,8 @@ export function Clip({ clip, title, duration }: Props) {
             decoding="async"
           />
           <span className="clip-play" aria-hidden="true">
-            <span className="p-button" data-icon="▶">
+            <span className="btn btn--primary btn--lg">
+              <span className="i i-play" />
               Play
             </span>
           </span>

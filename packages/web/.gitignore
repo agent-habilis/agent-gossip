@@ -1,4 +1,6 @@
 .next/
+# The footer as HTML, by `bun run build:footer`.
+.generated/
 out/
 # The rest of public/ is committed media that Next serves as-is. Only the
 # webapp bundle is built, by `bun run build-webapp`.

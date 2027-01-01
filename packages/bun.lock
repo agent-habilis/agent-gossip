@@ -71,6 +71,7 @@
         "visage-dom": "workspace:*",
       },
       "devDependencies": {
+        "@happy-dom/global-registrator": "^20.11.1",
         "@types/node": "^26.5.1",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",

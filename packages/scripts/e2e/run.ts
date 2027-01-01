@@ -2,7 +2,8 @@
  * End-to-end tests: the built site on its own server, in a real headless Chrome.
  *
  * Separate from `bun test` on purpose: these need a build, a browser and the internet, since two
- * browsers find each other through a public relay. `--no-build` reuses `web/out/`.
+ * browsers find each other through a public relay. `--no-build` reuses `web/out/`,
+ * which must come from a build with `WITH_UNPUBLISHED=1`.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,6 +18,8 @@ const PACKAGES = fileURLToPath(new URL('../../', import.meta.url))
 if (!Bun.argv.includes('--no-build')) {
   const build = Bun.spawn(['bun', 'scripts/build.ts'], {
     cwd: PACKAGES,
+    // The web app is not public yet, so a plain build leaves it out.
+    env: { ...process.env, WITH_UNPUBLISHED: '1' },
     stdout: 'inherit',
     stderr: 'inherit',
   })
@@ -135,6 +138,42 @@ async function routing(): Promise<void> {
   })
 }
 
+async function docsSearch(tab: Browser): Promise<void> {
+  /** Opens the docs, and waits until React has the field: it does not see what is typed before. */
+  const open = async (): Promise<void> => {
+    await tab.resize(1280, 800)
+    await tab.goto(`${BASE}/docs/`)
+    const ready = `Object.keys(document.querySelector('.docs-side input') ?? {}).some((key) => key.startsWith('__react'))`
+    await until('the search field of React', () => tab.evaluate<boolean>(ready))
+  }
+
+  await test('a search stays when the width crosses the breakpoint of the docs', async () => {
+    const shown = `[...document.querySelectorAll('.docs-search input')].filter((field) => field.checkVisibility()).map((field) => field.value).join()`
+    await open()
+    await tab.type('.docs-side input', 'password')
+    await tab.see('.search-results a')
+    for (const width of [720, 721]) {
+      await tab.resize(width, 800)
+      equal(await tab.evaluate(shown), 'password', `the search field at ${width} px`)
+    }
+  })
+
+  await test('a search says its count once it has run, and no count before', async () => {
+    await open()
+    await tab.evaluate(`(() => {
+      const status = document.querySelector('.docs-side [role=status]')
+      window.__said = []
+      new MutationObserver(() => window.__said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true })
+    })()`)
+    const said = (): Promise<string> => tab.evaluate<string>(`window.__said.join('|')`)
+    await tab.type('.docs-side input', 'password')
+    await until('the first count', async () => /[1-9] results$/.test(await said()))
+    await tab.type('.docs-side input', 'zzqxv')
+    await until('the second count', async () => (await said()).endsWith('|0 results'))
+    assert(/^[1-9] results\|\|0 results$/.test(await said()), `the status said: ${await said()}`)
+  })
+}
+
 async function frontDoor(tab: Browser): Promise<void> {
   await test('the front door offers create and join, with no console error', async () => {
     await tab.goto(`${BASE}/app/`)
@@ -142,6 +181,21 @@ async function frontDoor(tab: Browser): Promise<void> {
     await tab.see('[data-action=join]')
     await Bun.sleep(1_000)
     equal(tab.errors.join('\n'), '', 'console errors')
+  })
+
+  await test('the front door can be scrolled on a short screen', async () => {
+    await tab.resize(568, 320)
+    // A script can scroll the clipped surface around the form, and a person cannot: so that one has to stay at 0.
+    const reached = (selector: string): string => `(() => {
+      const element = document.querySelector('${selector}')
+      element.scrollIntoView({ block: 'center' })
+      const { left, top, width, height } = element.getBoundingClientRect()
+      return document.querySelector('.app-surface').scrollTop === 0 && element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    })()`
+    for (const selector of ['[data-action=join]', '.app-title', '[data-action=create]']) {
+      assert(await tab.evaluate(reached(selector)), `${selector} is out of reach`)
+    }
+    await tab.resize(1280, 800)
   })
 
   await test('a bad id is refused without navigating', async () => {
@@ -369,6 +423,7 @@ try {
   for (const name of ['one', 'two']) browsers.push(await Browser.launch(join(profiles, name), BEFORE_LOAD))
   const [one, two] = browsers
   assert(one && two, 'both browsers start')
+  await docsSearch(one)
   await frontDoor(one)
   await webmcp(one)
   await twoBrowsers(one, two)

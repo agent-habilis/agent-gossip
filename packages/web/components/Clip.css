@@ -1,5 +1,3 @@
-/* With the component rather than a layout's stylesheet: both docs roots,
-   Nextra's and the grid prototype, render clips. */
 /* A clip after other content needs a gap; a clip that opens its container
    takes its spacing from that container. */
 .clip:not(:first-child) {
@@ -12,8 +10,7 @@
   aspect-ratio: 1440 / 900;
   overflow: hidden;
   background: #000;
-  /* The landing's demo video radius, so a clip reads the same on both. */
-  border-radius: 16px;
+  border-radius: var(--radius-md);
 }
 
 .clip video,
@@ -40,8 +37,4 @@
   place-items: center;
 }
 
-/* The whole poster is the button; the p-button inside is only its face, so
-   it takes the hover from the poster rather than from itself. */
-.clip-poster:hover .p-button {
-  background: var(--button-hover-background);
-}
+.clip-poster:focus-visible { outline-offset: -4px; border-radius: var(--radius-md); }
