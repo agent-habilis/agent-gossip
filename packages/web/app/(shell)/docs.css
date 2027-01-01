@@ -50,6 +50,8 @@
 /* ---- code ---- */
 .article code { font-family: var(--font-mono); font-size: 0.88em; }
 .article :not(pre) > code { -webkit-box-decoration-break: clone; box-decoration-break: clone; padding: 0.12em 0.4em; border-radius: var(--radius-xs); background: var(--bg3); color: var(--text-strong); }
+/* on the ground of other code, the blue of a link is under 4.5:1 */
+.article a:not(.btn) code { background: var(--bg2); color: inherit; }
 .article pre { padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--bg2); overflow-x: auto; line-height: 1.55; }
 .article pre code { font-size: 0.82em; }
 /* Shiki writes both themes into each token as variables. */
