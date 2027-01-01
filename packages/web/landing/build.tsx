@@ -33,7 +33,7 @@ async function renderPages(): Promise<{ home: string; missing: string }> {
 }
 
 const document_ = (title: string, body: string) => `<!doctype html>
-<html lang="en" data-scale="ios">
+<html lang="en" data-scale="ios" style="color-scheme:dark;background:#111113">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

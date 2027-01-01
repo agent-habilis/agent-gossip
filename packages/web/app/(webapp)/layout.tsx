@@ -20,7 +20,7 @@ export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' 
  */
 export default function WebappLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" dir="ltr">
+    <html lang="en" dir="ltr" style={{ colorScheme: 'dark', background: '#111113' }}>
       <head>
         <meta name="color-scheme" content="dark" />
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />

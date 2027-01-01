@@ -30,7 +30,7 @@ export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' 
  */
 export default function ShellLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" data-scale="ios">
+    <html lang="en" data-scale="ios" style={{ colorScheme: 'dark', background: '#111113' }}>
       <head>
         {/* Until the style sheets are here, the page is dark and not white. */}
         <meta name="color-scheme" content="dark" />
