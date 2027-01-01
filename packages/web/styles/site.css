@@ -57,9 +57,9 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
 .site-menu-panel { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); right: 0; display: grid; gap: 2px; width: 16rem; max-height: calc(100dvh - var(--under-bar) - var(--gap)); overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); }
 .site-menu-panel .pill[aria-current="page"] { color: var(--yellow); }
 /* One list, with the pages of the docs indented under Docs. */
-.site-menu-panel ul { display: grid; gap: inherit; }
-.site-menu-panel .pill { display: flex; }
-.site-menu-panel li > .pill { padding-left: calc(var(--space-3) + 1.1rem); }
+.site-menu-group { display: grid; gap: 2px; }
+.site-menu-panel .pill { display: flex; min-height: 44px; }
+.site-menu-group .pill { padding-left: calc(var(--space-3) + 1.1rem); }
 /* The same breakpoint as the side menu of the docs (app/(shell)/docs.css). */
 @media (max-width: 720px) {
   .sitebar-box:has(> .site-menu) > .pill { display: none; }

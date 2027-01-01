@@ -20,18 +20,16 @@ export function SiteMenu({ page }: { page: string }) {
           Home
         </a>
         {/* Not marked as open: the page in the list is, and one mark is enough. */}
-        <a className="pill" id="menu-docs" href={DOCS}>
+        <a className="pill" href={DOCS}>
           Docs
         </a>
-        <ul aria-labelledby="menu-docs">
+        <div className="site-menu-group" role="group" aria-label="Docs">
           {DOC_PAGES.map(({ href, title }) => (
-            <li key={href}>
-              <a className="pill" href={href} aria-current={href === page ? 'page' : undefined}>
-                {title}
-              </a>
-            </li>
+            <a className="pill" key={href} href={href} aria-current={href === page ? 'page' : undefined}>
+              {title}
+            </a>
           ))}
-        </ul>
+        </div>
       </div>
     </details>
   )
