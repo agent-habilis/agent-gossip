@@ -37,6 +37,7 @@ const document_ = (title: string, body: string) => `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#111113">
 <title>${title}</title>
 <meta name="description" content="${DESCRIPTION}">
