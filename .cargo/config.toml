@@ -5,4 +5,4 @@ task = "run --package tasks --"
 # the toolchain is the beta that Kani pins. This opens unstable features for these crates only: the
 # beta still refuses them in every other crate. `cargo kani` sets its own value, for all crates.
 [env]
-RUSTC_BOOTSTRAP = "visage_tui,agent_gossip_topology"
+RUSTC_BOOTSTRAP = "visage_tui,agent_gossip_dash"

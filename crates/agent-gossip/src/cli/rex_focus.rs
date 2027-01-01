@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use agent_gossip_topology::pane::Pane;
+use agent_gossip_dash::pane::Pane;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -261,7 +261,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use std::{fs, thread};
 
-    use agent_gossip_topology::pane::Pane;
+    use agent_gossip_dash::pane::Pane;
 
     use crate::cli::rex_focus::{self, RexFocus};
 

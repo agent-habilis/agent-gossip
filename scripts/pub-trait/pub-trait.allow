@@ -3,4 +3,4 @@ crates/agent-gossip/src/api/event_sink.rs|1
 # Host: a generic bound of the runtime and the reconciler (Backend: Host), and what a user implements to draw on another target.
 crates/visage-tui/src/host.rs|1
 # Source: what a caller of the screen implements to hand it snapshots, a generic bound of `screen::show` and a dyn object inside it.
-crates/agent-gossip-topology/src/source.rs|1
+crates/agent-gossip-dash/src/source.rs|1

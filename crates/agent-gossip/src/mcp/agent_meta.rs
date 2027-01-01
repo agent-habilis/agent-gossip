@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use agent_gossip_topology::pane::Pane;
+use agent_gossip_dash::pane::Pane;
 use habilis_network::protocol::Nickname;
 use rmcp::model::Implementation;
 use serde::Serialize;
@@ -102,7 +102,7 @@ fn non_blank(name: Option<String>) -> Option<String> {
 mod tests {
     use std::path::Path;
 
-    use agent_gossip_topology::pane::Pane;
+    use agent_gossip_dash::pane::Pane;
     use habilis_network::protocol::Nickname;
 
     use super::AgentMeta;

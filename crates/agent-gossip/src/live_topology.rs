@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use agent_gossip_topology::pane::Pane;
-use agent_gossip_topology::topology::{
+use agent_gossip_dash::pane::Pane;
+use agent_gossip_dash::topology::{
     Actor, Event, EventKind, Link, Path, Peer, Snapshot, Task, TaskState,
 };
 use chrono::{TimeZone, Timelike};
@@ -827,7 +827,7 @@ fn items(value: &Value) -> &[Value] {
 mod tests {
     use std::time::Duration;
 
-    use agent_gossip_topology::topology::{Actor, Path, Snapshot, TaskState, Topology};
+    use agent_gossip_dash::topology::{Actor, Path, Snapshot, TaskState, Topology};
     use chrono::FixedOffset;
     use serde_json::{Value, json};
 

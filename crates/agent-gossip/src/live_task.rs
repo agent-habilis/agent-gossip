@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use agent_gossip_topology::topology::TaskState as Shown;
+use agent_gossip_dash::topology::TaskState as Shown;
 
 use crate::a2a::telemetry_report::{PartyRole, TaskReport, TelemetryReport};
 use crate::a2a::{TaskState, Waiting};

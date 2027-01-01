@@ -2,8 +2,8 @@
 
 use std::io;
 
-use agent_gossip_topology::mock::Mock;
-use agent_gossip_topology::screen;
+use agent_gossip_dash::mock::Mock;
+use agent_gossip_dash::screen;
 
 fn main() -> io::Result<()> {
     let mock = Mock::default();
