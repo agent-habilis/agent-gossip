@@ -8,8 +8,9 @@ license = "MIT"
 description = "Terminal UI from generator components: signals, layout, paint, and a minimal ANSI diff."
 publish = false
 
-# It started as a copy of `crates/visage-tui` of agent-graph, and keeps the rustc lints of that
-# repo. Clippy and `scripts/style-check` of this repo apply to it too.
+# It started as a copy of `crates/visage-tui` of agent-graph, and keeps the lints of that repo in
+# place of the lint tables of this workspace: clippy runs on it with its default lints only.
+# `clippy.toml` and `scripts/style-check` apply to it as to each crate.
 [lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
 unsafe_code = "forbid"
