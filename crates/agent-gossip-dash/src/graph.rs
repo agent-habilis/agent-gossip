@@ -339,7 +339,7 @@ pub(crate) fn span(seconds: i32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::graph::card_model;
+    use crate::graph;
 
     #[test]
     fn only_a_maker_before_another_word_leaves_the_name_of_a_model() {
@@ -354,7 +354,7 @@ mod tests {
             ("claude-opus-5-6", "claude-opus-5-6"),
             ("gpt-5 Claude ", "gpt-5 Claude "),
         ] {
-            assert_eq!(card_model(told), shown, "{told:?}");
+            assert_eq!(graph::card_model(told), shown, "{told:?}");
         }
     }
 }

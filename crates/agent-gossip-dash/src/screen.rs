@@ -2716,30 +2716,35 @@ mod tests {
         topology
     }
 
+    /// The column, the row on the screen and the width of each card, by the key of its peer.
+    fn screen_places(shown: &Shown, size: Size) -> BTreeMap<String, (i32, i32, i32)> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter().map(|card| {
+            let place = (card.left, card.top - scene.offset, card.width);
+            (scene.topology.peers[card.peer].key.clone(), place)
+        });
+        cards.collect()
+    }
+
     #[test]
     fn only_a_node_or_a_new_size_moves_a_card() {
         for size in [(80, 24), (80, 90), (160, 60)] {
             for count in [3, 9] {
-                let shown = Shown::new(arriving(0, count, 30), Mock::default());
-                let mut still = BTreeMap::new();
-                for step in 0..mock::LENGTH {
-                    put(&shown, arriving(step, count, 30));
-                    let scene = shown.scene(size);
-                    let keys: Vec<String> = scene
-                        .topology
-                        .peers
-                        .iter()
-                        .map(|peer| peer.key.clone())
-                        .collect();
-                    let cards = scene.layout.cards.iter().map(|card| {
-                        let place = (card.left, card.top - scene.offset, card.width);
-                        (scene.topology.peers[card.peer].key.clone(), place)
-                    });
-                    let now: BTreeMap<String, _> = cards.collect();
-                    let before = still.entry(keys).or_insert_with(|| now.clone());
-                    assert_eq!(&now, before, "{count} at {size:?}, step {step}");
-                }
+                assert_still_in_the_story(size, count);
             }
+        }
+    }
+
+    fn assert_still_in_the_story(size: Size, count: usize) {
+        let shown = Shown::new(arriving(0, count, 30), Mock::default());
+        let mut still = BTreeMap::new();
+        for step in 0..mock::LENGTH {
+            put(&shown, arriving(step, count, 30));
+            let now = screen_places(&shown, size);
+            // One picture for each set of peers.
+            let peers: Vec<String> = now.keys().cloned().collect();
+            let before = still.entry(peers).or_insert_with(|| now.clone());
+            assert_eq!(&now, before, "{count} at {size:?}, step {step}");
         }
     }
 
@@ -3095,7 +3100,10 @@ mod tests {
         put(&shown, told.clone());
         assert_eq!(places(&shown, size), before, "its card had the room");
         let drawn = frame(&shown, size).join("\n");
-        assert!(drawn.contains("a model with"), "it is read: {drawn}");
+        assert!(
+            drawn.contains("a model with"),
+            "a room that stays empty would hide the late detail: {drawn}"
+        );
     }
 
     /// A source that keeps what the screen asks to see, and fails as a test says.
@@ -3481,11 +3489,11 @@ mod tests {
         let size = (150, 200);
         let shown = shown_at(60);
         let told = shown.scene(size).topology;
-        let models = told.peers.iter().filter_map(|peer| peer.model.as_deref());
+        let told = told.peers.iter().filter_map(|peer| peer.model.as_deref());
+        let models: Vec<&str> = told.collect();
         assert!(
-            models.clone().any(|model| model == "Claude Sonnet 5.6"),
-            "as a real agent sends it: {:?}",
-            models.collect::<Vec<_>>()
+            models.contains(&"Claude Sonnet 5.6"),
+            "a screen with no maker in the gossip proves nothing: {models:?}"
         );
         let drawn = frame(&shown, size).join("\n");
         for whole in ["Claude Code", "Sonnet 5.6", "Opus 5.6", "Haiku 5.5"] {
@@ -3542,7 +3550,11 @@ mod tests {
         }
         bare.peers[1].model = None;
         put(&shown, bare);
-        assert_eq!(places(&shown, size), before, "the rows stay");
+        assert_eq!(
+            places(&shown, size),
+            before,
+            "an empty room is as large as a full one"
+        );
         put(&shown, told);
         assert_eq!(places(&shown, size), before, "it is no news");
     }
