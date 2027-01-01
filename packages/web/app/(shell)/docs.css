@@ -1,5 +1,5 @@
 /* Docs and blog, over visage and styles/site.css: for reading, so near-black, a
-   short line, and no colour: a line under a link, a gray ground where you are. */
+   short line, and one colour: the blue of a link. A gray ground where you are. */
 
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
 /* the column is named only inside the grid: elsewhere it would add a second one */
@@ -39,7 +39,7 @@
 .article strong { color: var(--text-strong); font-weight: 600; }
 .article hr { border: 0; border-top: 0.5px solid var(--separator); margin: var(--space-7) 0 var(--space-5); }
 .article blockquote { border-left: 3px solid var(--gray2); padding-left: var(--space-4); color: var(--text-quiet); }
-.article a:not(.btn) { color: var(--label); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
+.article a:not(.btn) { color: var(--link); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
 /* Nextra's arrow is an element, and a line may break after it, before the period. */
 .article a[target="_blank"] svg { display: none; }
 .article a[target="_blank"]:not(.btn)::after { content: "\00a0\2197"; }

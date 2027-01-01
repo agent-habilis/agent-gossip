@@ -1,6 +1,6 @@
 /* agent-gossip over visage (vendor/visage/system.css): white and grays in place of
-   the system blue, and yellow only for the hero and the mascot. What every page
-   shares: the landing page, the docs, the blog and the 404 page. Overrides only:
+   the system blue, which only a link in text keeps, and yellow only for the hero
+   and the mascot. What every page shares: the landing page, the docs, the blog and the 404 page. Overrides only:
    the vendored copy stays as it is upstream. */
 
 :root {
@@ -15,8 +15,10 @@
   --accent-press: rgb(190 190 196);
   --on-accent: rgb(23 23 26);
   --focus: var(--label);
-  /* the line under a link in text */
-  --link-line: var(--gray);
+  /* A link in text, and the line under it. Not the links of a menu, a list of
+     pages, a button or the footer. */
+  --link: var(--blue);
+  --link-line: color-mix(in srgb, var(--link) 50%, transparent);
   --selection: var(--gray2);
   --label2: rgb(235 235 245 / 0.68);
   /* glass casts no shadow; not `none`, which voids the edge listed with it */
@@ -77,7 +79,7 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
   .sitebar-box:has(> .site-menu) { position: relative; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
   .sitebar-box:has(> .site-menu)::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--glass-fill); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge), var(--glass-shadow); }
 }
-a:not([class]) { color: var(--label); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
+a:not([class]) { color: var(--link); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
 a:not([class]):hover { text-decoration-color: currentColor; }
 
 /* ---- a card that is all the page has: 404, a blog with no posts ---- */
