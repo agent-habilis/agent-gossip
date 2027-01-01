@@ -77,7 +77,7 @@
 /* The same space under the symbol as under the title, so that they stay on one line. */
 .callout::before { content: ""; align-self: center; width: 22px; height: 22px; margin-bottom: 8px; background: var(--notice); -webkit-mask: var(--notice-icon) center / contain no-repeat; mask: var(--notice-icon) center / contain no-repeat; }
 .callout > :not(.callout-title) { grid-column: 1 / -1; }
-.article .callout-title { margin-bottom: 8px; color: var(--notice); font-weight: 600; }
+.article .callout-title { margin-bottom: 8px; color: var(--notice); font-family: var(--font-display); font-weight: 600; }
 .article .callout > :last-child { margin-bottom: 0; }
 /* The blue of a link does not stand out on the tints. */
 .article .callout a:not(.btn) { color: var(--label); text-decoration-color: currentColor; }
