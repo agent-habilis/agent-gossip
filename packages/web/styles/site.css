@@ -31,10 +31,11 @@
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* All glass is that of the bars of Safari on iOS 27, measured on a screenshot: 40%
-   of the page comes through, over a dark gray, with a small blur. contrast() and
-   brightness() do the mix, so that saturate() comes after it, as there. */
+   of the page comes through, over a dark gray, with a small blur. The gray is in the
+   fill and not in the filter: the browser paints the filter later than the page, and
+   until then a bar with no fill is black. */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :root { --glass-fill: transparent; --glass-blur: blur(4px) contrast(0.716) brightness(0.552) saturate(1.22); }
+  :root { --glass-fill: rgb(33 33 33 / 0.605); --glass-blur: blur(4px) saturate(1.22); }
 }
 /* Solid again, as in the design system, whose own rules for this come before the
    one above. A list, and no "not" around that one: Safari does not know the first
