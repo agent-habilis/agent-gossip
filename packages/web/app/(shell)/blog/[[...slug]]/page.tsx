@@ -86,7 +86,7 @@ export default async function BlogPage(props: Props) {
               <span />
             )}
             {newer && (
-              <a className="btn btn--primary btn--lg" href={postHref(newer.slug)}>
+              <a className="btn btn--lg" href={postHref(newer.slug)}>
                 {newer.title}
                 <span className="i i-arrow-right" aria-hidden="true" />
               </a>

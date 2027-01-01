@@ -12,6 +12,7 @@
   padding: clamp(28px, 5cqi, 64px);
   overflow: hidden;
   background: linear-gradient(#ffd600, #ffcc00);
+  --hue: var(--brand);
   --focus: var(--bg);
 }
 .hero-text { display: grid; gap: var(--space-6); }

@@ -3,7 +3,7 @@ import { Crowd, Mascot } from './crowd.tsx'
 import { Icon } from './icon.tsx'
 
 export const Hero = () => (
-  <section class="card card--solid span-12 hero" id="overview" dataset={{ hue: 'yellow' }} attrs={{ 'aria-labelledby': 'h-hero' }}>
+  <section class="card card--solid span-12 hero" id="overview" attrs={{ 'aria-labelledby': 'h-hero' }}>
     <Crowd />
     <div class="hero-text">
       <h1 class="poster" id="h-hero">

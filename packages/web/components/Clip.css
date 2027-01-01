@@ -37,4 +37,4 @@
   place-items: center;
 }
 
-.clip-poster:focus-visible { outline-offset: -3px; border-radius: var(--radius-md); }
+.clip-poster:focus-visible { outline-offset: -4px; border-radius: var(--radius-md); }

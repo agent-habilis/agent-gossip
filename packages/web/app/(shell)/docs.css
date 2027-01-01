@@ -1,5 +1,5 @@
 /* Docs and blog, over visage and styles/site.css: for reading, so near-black, a
-   short line, and yellow only for what can be pressed or says where you are. */
+   short line, and no colour: a line under a link, a gray ground where you are. */
 
 .docs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 11rem; align-items: start; gap: var(--space-6); }
 /* the column is named only inside the grid: elsewhere it would add a second one */
@@ -19,10 +19,10 @@
 .sidebar h2 { padding-inline: var(--space-3); }
 .sidebar ul, .toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
 .sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
-.sidebar .pill[aria-current="page"] { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); font-weight: 600; }
+.sidebar .pill[aria-current="page"] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
 .toc { grid-column: 3; display: grid; gap: var(--space-3); font-size: var(--size-label); }
 .toc a { display: block; padding: 5px var(--space-3); border-left: 2px solid var(--separator); color: var(--text-quiet); text-decoration: none; }
-.toc a:hover { border-color: var(--yellow); color: var(--text-strong); }
+.toc a:hover { border-color: var(--label); color: var(--text-strong); }
 
 /* ---- article ---- */
 .article { font-size: var(--size-lead); line-height: 1.6; overflow-wrap: break-word; }
@@ -38,8 +38,8 @@
 .article li::marker { color: var(--gray); }
 .article strong { color: var(--text-strong); font-weight: 600; }
 .article hr { border: 0; border-top: 0.5px solid var(--separator); margin: var(--space-7) 0 var(--space-5); }
-.article blockquote { border-left: 3px solid var(--yellow); padding-left: var(--space-4); color: var(--text-quiet); }
-.article a:not(.btn) { color: var(--yellow); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--yellow) 45%, transparent); text-underline-offset: 0.18em; }
+.article blockquote { border-left: 3px solid var(--gray2); padding-left: var(--space-4); color: var(--text-quiet); }
+.article a:not(.btn) { color: var(--label); text-decoration: underline; text-decoration-color: var(--link-line); text-underline-offset: 0.18em; }
 /* Nextra's arrow is an element, and a line may break after it, before the period. */
 .article a[target="_blank"] svg { display: none; }
 .article a[target="_blank"]:not(.btn)::after { content: "\00a0\2197"; }
@@ -64,11 +64,11 @@
 .article tr + tr > td, .article tbody tr:first-child > td { border-top: 0.5px solid var(--separator); }
 
 /* ---- nextra/components, restyled ---- */
-.nextra-callout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-5); border-radius: var(--radius-md); background: rgb(52 43 20); }
+.nextra-callout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-5); border-radius: var(--radius-md); background: var(--bg2); }
 /* The symbol is a mask in place of Nextra's own; the kind is only told by
    Nextra's tint class, and anything unmatched is info. */
 .nextra-callout > div:first-child > * { display: none; }
-.nextra-callout > div:first-child::before { content: ""; display: block; width: 1.2rem; height: 1.2rem; background: var(--yellow); -webkit-mask: url("/icons/info.svg") center / contain no-repeat; mask: url("/icons/info.svg") center / contain no-repeat; }
+.nextra-callout > div:first-child::before { content: ""; display: block; width: 1.2rem; height: 1.2rem; background: var(--label); -webkit-mask: url("/icons/info.svg") center / contain no-repeat; mask: url("/icons/info.svg") center / contain no-repeat; }
 .nextra-callout[class*="bg-yellow"] > div:first-child::before { -webkit-mask-image: url("/icons/triangle-alert.svg"); mask-image: url("/icons/triangle-alert.svg"); }
 .nextra-callout > div:last-child > :last-child { margin-bottom: 0; }
 .nextra-callout code { background: var(--bg) !important; }
@@ -76,7 +76,7 @@
 /* The features: cards that say something, and lead nowhere. */
 .article ul.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--gap); margin-bottom: var(--space-4); padding: 0; list-style: none; }
 .article .features li { display: grid; gap: var(--space-5); align-content: space-between; margin: 0; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg2); color: var(--text-quiet); font-size: var(--size-body); line-height: 1.45; }
-.article .features strong { display: flex; gap: var(--space-2); color: var(--yellow); font-size: var(--size-lead); font-weight: 600; }
+.article .features strong { display: flex; gap: var(--space-2); color: var(--text-strong); font-size: var(--size-lead); font-weight: 600; }
 .article .features p { margin: 0; }
 
 /* Connected steps: numbered circles on a line, all gray, so the titles lead. The
@@ -144,9 +144,9 @@
 .nextra-filetree li { margin: 0; }
 .nextra-filetree button { display: inline-flex; align-items: center; text-align: left; min-height: var(--control-sm); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .nextra-filetree svg { display: none; }
-.nextra-filetree button::before, .nextra-filetree li:not(:has(> button))::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: var(--space-2); vertical-align: -0.12em; background: var(--yellow); -webkit-mask: url("/icons/folder.svg") center / contain no-repeat; mask: url("/icons/folder.svg") center / contain no-repeat; }
+.nextra-filetree button::before, .nextra-filetree li:not(:has(> button))::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: var(--space-2); vertical-align: -0.12em; background: var(--gray); -webkit-mask: url("/icons/folder.svg") center / contain no-repeat; mask: url("/icons/folder.svg") center / contain no-repeat; }
 .nextra-filetree li:has(> ul) > button::before { -webkit-mask-image: url("/icons/folder-open.svg"); mask-image: url("/icons/folder-open.svg"); }
-.nextra-filetree li:not(:has(> button))::before { background: var(--gray); -webkit-mask-image: url("/icons/file.svg"); mask-image: url("/icons/file.svg"); }
+.nextra-filetree li:not(:has(> button))::before { -webkit-mask-image: url("/icons/file.svg"); mask-image: url("/icons/file.svg"); }
 
 /* The selector sits inside the card of its panels, top left: Nextra renders the two
    as siblings, so the card slides up under it. One line, so its height is known. */
@@ -155,7 +155,7 @@
 .article [role="tabpanel"], .article [role="tabpanel"] > pre { margin: 0; }
 .article [role="tabpanel"] > pre { background: none; }
 [role="tab"] { flex: none; height: var(--control-sm); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-quiet); font: inherit; font-size: var(--size-body); cursor: pointer; }
-[role="tab"][aria-selected="true"] { background: var(--yellow); color: var(--on-accent); font-weight: 600; }
+[role="tab"][aria-selected="true"] { background: var(--gray2); color: var(--label); font-weight: 600; }
 /* Nextra plants a hidden h3 at the top of each panel, an anchor only. */
 .article [role="tabpanel"] > h3:first-child { margin: 0; }
 
@@ -173,11 +173,11 @@
 .docs-search .field > span:first-child { flex: none; color: var(--text-quiet); }
 .docs-search input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
 .docs-search input::-webkit-search-cancel-button { display: none; }
-.docs-search .field:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.docs-search .field:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-3)); left: 0; width: 28rem; max-width: calc(100vw - 2 * var(--margin)); max-height: 70dvh; overflow-y: auto; padding: var(--space-2); border-radius: var(--radius-md); background: var(--bg3); box-shadow: var(--glass-shadow); text-align: left; font-size: var(--size-body); line-height: 1.45; }
 .search-results li { padding: var(--space-2) var(--space-3); }
 .search-results li + li { border-top: 0.5px solid var(--separator); }
-.search-results a { display: block; color: var(--yellow); font-weight: 600; text-decoration: none; }
+.search-results a { display: block; color: var(--text-strong); font-weight: 600; text-decoration: none; }
 .search-results p { margin: 0; padding: var(--space-1) var(--space-1); color: var(--text-quiet); }
 .search-results mark { background: none; color: var(--text-strong); font-weight: 700; }
 

@@ -14,15 +14,18 @@
   --bg: #1e1e21;
   --bg-sunken: #111113;
   --bg-raised: #2e2e32;
-  --bg-selected: #57490f;
+  --bg-selected: #636366;
   --fg: #ffffff;
   --fg-muted: #b9b9c0;
   --fg-subtle: #98989f;
   --fg-on-accent: #17171a;
   --border: #3a3a3e;
   --border-strong: #4c4c52;
-  --accent: #ffd000;
-  --accent-alt: #e0a800;
+  /* neutral, as on the site: the yellow is only in the mascot */
+  --accent: #ffffff;
+  --accent-hover: #dadade;
+  --accent-press: #bebec4;
+  --accent-alt: #b9b9c0;
   --success: #30d158;
   --warning: #ff9230;
   --danger: #ff6961;
@@ -111,10 +114,13 @@ button[data-variant] {
 }
 button[data-variant]:focus-visible,
 a:focus-visible {
-  outline: 3px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-button[data-variant="primary"]:focus-visible { outline-color: var(--fg); }
+@media (hover: hover) { button[data-variant="primary"]:hover:not(:disabled) { background: var(--accent-hover); } }
+button[data-variant="primary"]:active:not(:disabled) { background: var(--accent-press); }
+/* Not white: the one white thing of a room is its button. */
+[data-agent-badge="accent"][data-agent-badge] { background: var(--bg-raised); color: var(--fg); border-radius: 999px; }
 @media (pointer: coarse) {
   button[data-variant], .app-link { min-height: 44px; }
   .app-link { display: inline-flex; align-items: center; }
