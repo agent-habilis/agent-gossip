@@ -1,7 +1,11 @@
+/** @jsxImportSource visage-dom */
 /**
  * The footer of every agent-habilis site: the logo and the name, which link to
  * agent-habilis.com, and the other projects. The page puts it last, and `class`
  * places it in the layout of that page. Its look is `.site-footer` in system.css.
+ *
+ * The line above is for a site that bundles this file from node_modules: there
+ * Bun does not read the JSX options that a tsconfig gets through `extends`.
  */
 
 import { component, svg } from 'visage-dom'
