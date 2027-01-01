@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 
 import { PAGE_FADE_CSS, PAGE_FADE_SCRIPT } from '@/styles/pageFade'
+import { PAGE_LOADED_SCRIPT } from '@/styles/pageLoaded'
 import '../../vendor/visage/system.css'
 import '../../vendor/visage/site-footer.css'
 import '../../styles/site.css'
@@ -32,12 +33,14 @@ export const viewport: Viewport = { themeColor: '#000', viewportFit: 'cover' }
  */
 export default function ShellLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" data-scale="ios" style={{ colorScheme: 'dark', background: '#000' }}>
+    // The load event can come before React does, and it adds data-loaded to this element.
+    <html lang="en" data-scale="ios" suppressHydrationWarning style={{ colorScheme: 'dark', background: '#000' }}>
       <head>
         {/* Until the style sheets are here, the page is dark and not white. */}
         <meta name="color-scheme" content="dark" />
         <style>{PAGE_FADE_CSS}</style>
         <script dangerouslySetInnerHTML={{ __html: PAGE_FADE_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: PAGE_LOADED_SCRIPT }} />
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/logo/apple-touch-icon.png" />
       </head>

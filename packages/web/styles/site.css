@@ -136,6 +136,11 @@ a:not([class]):hover { text-decoration-color: currentColor; }
 .site { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding-top: var(--gap); padding-bottom: env(safe-area-inset-bottom); }
 .site > :is(main, .docs) { flex: 1 0 auto; align-content: start; }
 
+/* No transition until the page has loaded. A browser can work out its own colours before this
+   sheet is there, and then it would fade from them to ours. pageLoaded.ts sets data-loaded, and
+   with no script only the transitions are missing. */
+:root:not([data-loaded]) *, :root:not([data-loaded]) *::before, :root:not([data-loaded]) *::after { transition: none !important; }
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; }
