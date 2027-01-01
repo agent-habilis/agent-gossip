@@ -576,8 +576,10 @@ struct Mesh {
     /// The key of each peer index that `routed` holds.
     keys: Vec<String>,
     routed: Routed,
-    /// The rows of each channel. They are for the full mesh, with the links that are there or
-    /// not, so that a link that comes moves no card.
+    /// The row of each net that goes sideways, and the rows of each channel. Both are for the
+    /// full mesh, with the links that are there or not, so that a link that comes moves no card
+    /// and no line.
+    tracks: Vec<BTreeMap<usize, i32>>,
     rows: Vec<i32>,
 }
 
@@ -585,15 +587,20 @@ impl Mesh {
     fn new(topology: &Topology, cards: &[Vec<Card>], width: i32) -> Self {
         let keys = topology.peers.iter().map(|peer| peer.key.clone()).collect();
         let routed = best_route(&full_mesh(topology), cards, width);
-        let rows = channel_rows(&routed.ways, routed.lines.len());
-        Self { keys, routed, rows }
+        let (tracks, rows) = channels(&routed.ways, routed.lines.len());
+        Self {
+            keys,
+            routed,
+            tracks,
+            rows,
+        }
     }
 }
 
-/// The rows that each of `count` channels needs for `ways`.
-fn channel_rows(ways: &[Way], count: usize) -> Vec<i32> {
+/// The tracks of each of `count` channels for `ways`, and the rows that it needs.
+fn channels(ways: &[Way], count: usize) -> (Vec<BTreeMap<usize, i32>>, Vec<i32>) {
     let used = tracks_used(ways, count).into_iter().enumerate();
-    let rows = used.map(|(channel, (_, tracks))| {
+    let channels = used.map(|(channel, (rows_of_nets, tracks))| {
         let is_crossed = ways
             .iter()
             .any(|way| way.first <= channel && channel <= way.last());
@@ -601,9 +608,9 @@ fn channel_rows(ways: &[Way], count: usize) -> Vec<i32> {
         let lines = tracks + 1 + i32::from(channel + 1 < count);
         // The box goes under the sideways lines, on a part that goes down.
         let room = if is_crossed { tracks + BOX_GAP } else { 0 };
-        lines.max(room)
+        (rows_of_nets, lines.max(room))
     });
-    rows.collect()
+    channels.unzip()
 }
 
 /// The cards line by line, and the way of each link over them.
@@ -656,7 +663,7 @@ impl Placement {
     /// The cards and the way of each link that there is.
     fn drawn(&self, topology: &Topology) -> Layout {
         let (mut cards, ways, undrawn) = self.present(topology);
-        let layout = lay_out(&mut cards, &ways, &self.mesh.rows);
+        let layout = lay_out(&mut cards, &ways, (&self.mesh.tracks, &self.mesh.rows));
         Layout {
             undrawn,
             width: self.width,
@@ -970,8 +977,10 @@ impl Way {
         let mut points = vec![(column, from)];
         let nexts = self.columns[1..].iter().chain([&self.end]);
         for (next, channel) in nexts.zip(self.first..) {
-            let line = tracks[channel]
-                .get(&self.net)
+            // A net can have a track for a link that is not there.
+            let track = tracks[channel].get(&self.net);
+            let line = track
+                .filter(|_| column != *next)
                 .map(|track| starts[channel] + 1 + track);
             points.extend(
                 line.into_iter()
@@ -1203,19 +1212,20 @@ fn tracks(spans: &BTreeMap<usize, (i32, i32)>) -> (BTreeMap<usize, i32>, i32) {
 }
 
 /// Gives a row to all cards and lines, and each box the end of its line.
-fn lay_out(lines: &mut [Vec<Card>], ways: &[Way], kept: &[i32]) -> Layout {
-    let used = tracks_used(ways, lines.len());
-    let mut tracks = Vec::new();
+fn lay_out(
+    lines: &mut [Vec<Card>],
+    ways: &[Way],
+    (tracks, kept): (&[BTreeMap<usize, i32>], &[i32]),
+) -> Layout {
     let mut starts = Vec::new();
     let mut row = 0;
-    for ((cards, (rows, _)), height) in lines.iter_mut().zip(used).zip(kept) {
+    for (cards, height) in lines.iter_mut().zip(kept) {
         for card in cards.iter_mut() {
             card.top = row;
         }
         let heights = cards.iter().map(|card| card.height);
         row += heights.max().unwrap_or(0);
         starts.push(row);
-        tracks.push(rows);
         row += height;
     }
     starts.push(row + 1);
@@ -1232,7 +1242,7 @@ fn lay_out(lines: &mut [Vec<Card>], ways: &[Way], kept: &[i32]) -> Layout {
             lines[way.last() + 1][0].top - 1
         };
         Route {
-            points: way.points((below[&way.ends.0], end), (&tracks, &starts)),
+            points: way.points((below[&way.ends.0], end), (tracks, &starts)),
             ends: way.ends,
             link: way.link,
         }

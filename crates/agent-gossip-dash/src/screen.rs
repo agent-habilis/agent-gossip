@@ -1288,7 +1288,7 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 34] = [
+    const NO_PLACE: [&str; 29] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
@@ -1300,7 +1300,6 @@ mod tests {
         "mesh 7@120 peer 3 link 15",
         "mesh 7@120 peer 5 link 16",
         "mesh 7@120 peer 5 link 18",
-        "mesh 7@120 peer 6 link 17",
         "mesh 7@80 peer 6 link 14",
         "mesh 7@80 peer 6 link 20",
         "mesh 8@120 peer 7 link 21",
@@ -1316,12 +1315,8 @@ mod tests {
         "mesh 9@60 peer 8 link 34",
         "mesh 9@80 peer 6 link 18",
         "mesh 9@80 peer 7 link 31",
-        "mock 20@120 peer 1 link 4",
         "mock 20@120 peer 4 link 7",
-        "mock 20@80 peer 1 link 4",
         "mock 9@120 peer 4 link 7",
-        "mock 9@120 peer 7 link 10",
-        "mock 9@60 peer 4 link 7",
         "mock 9@80 peer 1 link 4",
     ];
 
