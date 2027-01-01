@@ -1,6 +1,9 @@
 //! The full-screen view of `agent-gossip dash`.
 #![feature(coroutines)]
 
+/// Whether the screen can show on this terminal, for a caller that has work to do first.
+pub use visage_tui::terminal::check as check_terminal;
+
 mod graph;
 mod layout;
 /// A made-up gossip, as a source of the screen.

@@ -14,8 +14,8 @@ use crate::a2a::status_update_params;
 use crate::a2a::telemetry_report::{self, LINKS_MAX, TASKS_MAX, TelemetryReport};
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
-/// The most peers that one command asks. The asker sends the rest in its next command, so that
-/// real `a2a call`s keep the other half of the waiter registry.
+/// The most peers that one command asks. The other half of the waiter registry is for real
+/// `a2a call`s. The reply names the peers that were asked, so the asker sends the rest again.
 pub(crate) const BATCH_MAX: usize = POLL_WAITERS_CAP / 2 - 1;
 
 /// How long the asks of one command wait for their answers, all together.
@@ -45,9 +45,8 @@ pub(crate) async fn ask_telemetry(
         .map(|entry| entry.key)
         .collect();
     let deadline = TokioInstant::now() + ASK_TIMEOUT;
-    let asked = keys.into_iter().filter(|key| live.contains(key)).take(room);
     let mut pending = Vec::new();
-    for key in asked {
+    for key in chosen(keys, &live, room) {
         let (reply_tx, reply_rx) = oneshot::channel();
         broadcast_a2a_call(
             BroadcastA2aCallParams {
@@ -70,13 +69,21 @@ pub(crate) async fn ask_telemetry(
     TelemetryAsks { pending, deadline }
 }
 
+/// The live ones of `keys`, as many as there is room for.
+fn chosen(keys: Vec<AuthorKey>, live: &[AuthorKey], room: usize) -> Vec<AuthorKey> {
+    let live_keys = keys.into_iter().filter(|key| live.contains(key));
+    live_keys.take(room).collect()
+}
+
 impl TelemetryAsks {
     /// Answer the command once the peers did, on a task of its own: the event loop must not wait.
     pub(crate) fn answer(self, resp_tx: oneshot::Sender<String>) {
         let Self { pending, deadline } = self;
         tokio::spawn(async move {
+            let asked: Vec<AuthorKey> = pending.iter().map(|(key, _)| *key).collect();
             let peers = answered(pending, deadline).await;
-            let _ = resp_tx.send(json!({ "ok": true, "peers": peers }).to_string());
+            let reply = json!({ "ok": true, "asked": asked, "peers": peers });
+            let _ = resp_tx.send(reply.to_string());
         });
     }
 }
@@ -120,6 +127,16 @@ mod tests {
 
     use crate::a2a::telemetry_report::LINKS_MAX;
     use crate::a2a::tuning::TASK_LABEL_MAX_CHARS;
+
+    #[test]
+    fn the_asks_stop_at_the_room_and_pass_over_a_peer_that_is_not_live() {
+        let key = |byte: u8| AuthorKey::from([byte; 32]);
+        let keys = vec![key(1), key(2), key(3), key(4)];
+        let live = [key(1), key(3), key(4)];
+        let two = super::chosen(keys.clone(), &live, 2);
+        assert_eq!(two, [key(1), key(3)], "2 gets no ask, so 3 takes its place");
+        assert!(super::chosen(keys, &live, 0).is_empty(), "a full registry");
+    }
 
     #[test]
     fn a_label_of_control_characters_only_still_describes_the_task() {

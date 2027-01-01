@@ -1046,7 +1046,10 @@ COMMANDS
               non-zero on {"ok":false}.
 
        dash [GOSSIP] [--password-stdin]
-              Watch a gossip on the full-screen view. It needs a terminal.
+              Watch a gossip on the full-screen view. It needs a terminal:
+              stdout is one, and the keys come from stdin, or from /dev/tty
+              when stdin is a pipe. Without one it ends before it joins.
+              SIGTERM, SIGHUP and SIGQUIT end it as q does.
               GOSSIP is its id, an invite, or the name of a gossip that has
               a daemon on this machine. Without it, the only gossip of this
               machine is shown; with several, the command lists them and
@@ -1543,7 +1546,9 @@ COMMANDS
                 claude_desktop_config.json         mcpServers
               Each plugin and entry names this binary by an absolute path that
               survives an upgrade (the PATH symlink, not a versioned Homebrew
-              folder). An agent that is not on this machine (its folder is
+              folder). A daemon that runs during an upgrade keeps running the
+              old binary, until its agent leaves the gossip and joins it
+              again, or its session ends. An agent that is not on this machine (its folder is
               missing) is skipped, never scaffolded. A config that does
               not parse is left alone and reported. plug also deletes, for
               each agent whose integration is now installed, the

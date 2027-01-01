@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::iter;
 
 use crate::tui::node_id::NodeId;
@@ -8,6 +9,9 @@ use crate::tui::tui_node::TuiNode;
 #[derive(Clone, Debug, Default)]
 pub struct Arena {
     pub(crate) nodes: Vec<TuiNode>,
+    /// The slots of the nodes that were freed, for the next ones. With them the arena holds no
+    /// more slots than the most nodes that its tree had at one time.
+    unused: BTreeSet<NodeId>,
     /// The columns and rows of the screen, for fixed nodes.
     pub(crate) screen: (i32, i32),
 }
@@ -23,6 +27,10 @@ impl Arena {
     /// If the arena already holds `u32::MAX` nodes — not a real limit for a
     /// UI tree.
     pub fn create(&mut self, tag: Tag) -> NodeId {
+        if let Some(id) = self.unused.pop_first() {
+            *self.node_mut(id) = TuiNode::new(tag);
+            return id;
+        }
         let id = NodeId(u32::try_from(self.nodes.len()).expect("arena has room for u32 nodes"));
         self.nodes.push(TuiNode::new(tag));
         id
@@ -108,22 +116,24 @@ impl Arena {
         self.insert_before(parent, node, None);
     }
 
-    /// Orphans every child of `parent` in one op, without freeing arena
-    /// slots (see the module doc).
-    pub fn clear_children(&mut self, parent: NodeId) {
-        let mut child = self.get(parent).first_child;
-        while let Some(id) = child {
-            let next = self.get(id).next;
-            let node = self.node_mut(id);
-            node.parent = None;
-            node.previous = None;
-            node.next = None;
-            child = next;
+    /// Takes `id` out of the tree and frees it with all below it. Their ids are dead: a later
+    /// [`create`](Self::create) gives them out again.
+    pub fn free(&mut self, id: NodeId) {
+        self.detach(id);
+        let mut below = vec![id];
+        while let Some(id) = below.pop() {
+            below.extend(self.children(id));
+            // Now, so that the text of a node that no one sees holds no memory.
+            *self.node_mut(id) = TuiNode::new(Tag::Hole);
+            self.unused.insert(id);
         }
-        let node = self.node_mut(parent);
-        node.first_child = None;
-        node.last_child = None;
-        node.child_count = 0;
+    }
+
+    /// Frees every child of `parent`, with all below each.
+    pub fn free_children(&mut self, parent: NodeId) {
+        while let Some(child) = self.get(parent).first_child {
+            self.free(child);
+        }
     }
 
     /// Iterates `parent`'s children in order, front to back.

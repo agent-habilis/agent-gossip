@@ -1,11 +1,12 @@
 //! Shows a component on the real terminal, full screen, until the input handler
 //! stops it.
 
+use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::panic;
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
@@ -18,6 +19,8 @@ use crossterm::terminal::{
     LeaveAlternateScreen,
 };
 use crossterm::{execute, queue};
+use signal_hook::consts::signal::{SIGHUP, SIGQUIT, SIGTERM};
+use signal_hook::{SigId, flag, low_level};
 
 use crate::component::ComponentBox;
 use crate::runtime::{Runtime, render_frame};
@@ -29,6 +32,9 @@ const STEP: Duration = Duration::from_millis(120);
 
 /// Columns and rows.
 pub type Size = (i32, i32);
+
+/// The longest wait for an event, so that a signal that asks to stop is seen.
+const SIGNAL_LOOK: Duration = Duration::from_millis(200);
 
 /// The terminal belongs to a [`Session`] now.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -76,6 +82,60 @@ fn restore() {
     }
 }
 
+/// Notes a signal that asks the process to end, so that the screen ends as on a key and gives the
+/// terminal back. Once the screen ended, the process ignores these signals.
+struct Stop {
+    asked: Arc<AtomicBool>,
+    handlers: Vec<SigId>,
+}
+
+impl Stop {
+    fn watch() -> io::Result<Self> {
+        let mut stop = Self {
+            asked: Arc::default(),
+            handlers: Vec::new(),
+        };
+        for signal in [SIGTERM, SIGHUP, SIGQUIT] {
+            let handler = flag::register(signal, Arc::clone(&stop.asked))?;
+            stop.handlers.push(handler);
+        }
+        Ok(stop)
+    }
+
+    fn is_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        for handler in self.handlers.drain(..) {
+            low_level::unregister(handler);
+        }
+    }
+}
+
+/// Whether a screen can show here: stdout is a terminal, and the keys come from stdin, or from
+/// `/dev/tty` when stdin is a pipe.
+///
+/// # Errors
+///
+/// When there is no terminal for the screen or for the keys.
+pub fn check() -> io::Result<()> {
+    let has_keys = || {
+        let mut options = File::options();
+        options.read(true).write(true);
+        io::stdin().is_terminal() || options.open("/dev/tty").is_ok()
+    };
+    if io::stdout().is_terminal() && has_keys() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "the screen needs a terminal: as its stdout, and for its keys",
+        ))
+    }
+}
+
 /// The size, or 80x24 for a terminal that does not report one.
 fn size() -> io::Result<Size> {
     let (width, height) = terminal::size()?;
@@ -86,12 +146,12 @@ fn size() -> io::Result<Size> {
     })
 }
 
-/// Shows `component` until `on_event` breaks. `component` gets the size of the
+/// Shows `component` until `on_event` breaks, or until SIGTERM, SIGHUP or SIGQUIT. `component` gets the size of the
 /// terminal as a signal. `on_event` gets each event, and the size at that time.
 ///
 /// # Errors
 ///
-/// When stdin or stdout is not a terminal, or on an I/O error of it.
+/// As [`check`], or on an I/O error of the terminal.
 pub fn run(
     component: impl FnOnce(Signal<Size>) -> ComponentBox,
     on_event: impl FnMut(&Event, Size) -> ControlFlow<()>,
@@ -120,9 +180,8 @@ fn show(
     every: Option<Duration>,
     mut on_tick: impl FnMut(),
 ) -> io::Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other("stdin and stdout must be a terminal"));
-    }
+    check()?;
+    let stop = Stop::watch()?;
     let _session = Session::start()?;
     let viewport = Signal::new(size()?);
     let mut runtime = Runtime::terminal(component(viewport.clone()));
@@ -147,6 +206,9 @@ fn show(
             execute!(stdout, EndSynchronizedUpdate)?;
         }
         while !runtime.tick() && viewport.peek() == (width, height) {
+            if stop.is_asked() {
+                return Ok(());
+            }
             if let (Some(every), Some(at)) = (every, next_tick)
                 && Instant::now() >= at
             {
@@ -154,10 +216,10 @@ fn show(
                 next_tick = Some(Instant::now() + every);
                 continue;
             }
-            // With no animation in view and no ticks, this waits for an event and does
-            // no work.
+            // With no animation in view and no ticks, this only looks for a signal.
+            let look = Instant::now() + SIGNAL_LOOK;
             let wake = [next_step, next_tick].into_iter().flatten().min();
-            let arrives = event_arrives_by(wake)?;
+            let arrives = event_arrives_by(wake.map_or(look, |wake| wake.min(look)))?;
             if !arrives && next_step.is_some_and(|at| Instant::now() >= at) {
                 break;
             }
@@ -168,11 +230,8 @@ fn show(
     }
 }
 
-/// Waits until `deadline` for an event. With no deadline the read that follows waits.
-fn event_arrives_by(deadline: Option<Instant>) -> io::Result<bool> {
-    let Some(deadline) = deadline else {
-        return Ok(true);
-    };
+/// Waits until `deadline` for an event.
+fn event_arrives_by(deadline: Instant) -> io::Result<bool> {
     event::poll(deadline.saturating_duration_since(Instant::now()))
 }
 

@@ -112,28 +112,34 @@ mod tests {
     }
 
     #[test]
-    fn clear_children_orphans_everyone_without_freeing_slots() {
+    fn a_freed_subtree_leaves_its_slots_for_the_next_nodes() {
         let mut arena = Arena::new();
         let parent = arena.create(Tag::Div);
-        let first = arena.create(Tag::Div);
-        let second = arena.create(Tag::Div);
-        arena.append(parent, first);
-        arena.append(parent, second);
-        arena.clear_children(parent);
+        let child = arena.create(Tag::Div);
+        let grandchild = arena.create(Tag::Text);
+        arena.append(parent, child);
+        arena.append(child, grandchild);
+        arena.free_children(parent);
         assert_eq!(
             arena.children(parent).count(),
             0,
-            "clear children leaves the parent with no children"
+            "a freed child must not be painted"
         );
         assert_eq!(
             arena.get(parent).child_count,
             0,
-            "the parent's child count is zero after clear"
+            "layout sizes its lists by the count"
         );
+        let again = [arena.create(Tag::Text), arena.create(Tag::Text)];
         assert_eq!(
-            arena.get(first).parent,
-            None,
-            "a cleared child has no parent"
+            again,
+            [child, grandchild],
+            "the grandchild was freed with its parent"
+        );
+        assert_eq!(arena.nodes.len(), 3, "a long run must not grow");
+        assert!(
+            arena.get(child).first_child.is_none(),
+            "a reused slot must not bring old links"
         );
     }
 }

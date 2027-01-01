@@ -127,9 +127,11 @@ This is no fault: `build.rs` stamps the commit only into a build that can ship.
 ### Workspace layout
 
 The root `Cargo.toml` is a **virtual manifest** — it owns no package. This repo
-holds the **app only**: `crates/agent-gossip` (the CLI, MCP server, A2A data
-model and bindings), `agent-gossip-test-fixtures` (the shared test harness),
-and the dev-only `tasks`.
+holds the **app only**, in 5 crates: `crates/agent-gossip` (the CLI, MCP server,
+A2A data model and bindings), `agent-gossip-dash` (the screen of `agent-gossip
+dash`), `visage-tui` (the terminal UI that it is built on),
+`agent-gossip-test-fixtures` (the shared test harness), and the dev-only `tasks`.
+`crates/agent-gossip-wasm-client` is a workspace of its own.
 
 Three things in the root manifest are load-bearing *because* it is virtual, and
 dropping any of them changes the build silently:
@@ -293,6 +295,8 @@ result as its verdict and numbers, with host tags, not host names.
 experiment). The few the suite must
 vary per-run are **hidden CLI flags** (`#[arg(hide = true)]`, e.g.
 `--alive-timeout-secs`, `--heal-interval-secs`, `--log-dir`). Only `RUST_LOG`,
+`REX_BLOCK` and `REX_BIN_DIR` (the pane of a process in rex, and the folder of the
+`rex` program; `cli/rex_focus.rs` and `mcp/agent_meta.rs`),
 `NO_COLOR`, `HOME` (where `plug` finds each harness), `AGENT_GOSSIP_DEFAULT_ROOM` (the target
 of `join` when it gets none; `cli/args/join_opts.rs`), and
 `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the runtime base;
@@ -314,7 +318,9 @@ build.
 [Kani](https://model-checking.github.io/kani/) proves a property for every
 input of a small domain, where a test checks 1 input. A proof lives in
 `<module>/proofs.rs`, which its module declares as `#[cfg(kani)] mod proofs;`.
-`a2a/seq_ledger/proofs.rs` is the example to copy.
+`a2a/seq_ledger/proofs.rs` is the example to copy. 2 crates hold proofs,
+`agent-gossip` and `visage-tui`; `PROOF_CRATES` in `crates/tasks/src/kani.rs`
+names them.
 
 Kani 0.69.0 pins the toolchain of `rust-toolchain.toml`, so change the 2
 versions together. Install it 1 time:

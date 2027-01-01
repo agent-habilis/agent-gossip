@@ -31,6 +31,8 @@ const TELEMETRY_EVERY: Duration = Duration::from_secs(5);
 /// How long one such round may take, all its batches together. A peer that is not reached in it
 /// counts as one that does not answer.
 const TELEMETRY_WAIT: Duration = Duration::from_secs(4);
+/// How long until a daemon with no place for one more ask is asked again.
+const NO_ROOM_PAUSE: Duration = Duration::from_millis(100);
 /// A daemon that takes longer for one answer counts as one that does not answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// How long the first snapshot may take.
@@ -201,13 +203,21 @@ struct Told {
     /// The members whose answer or silence the daemon gave.
     asked: Vec<AuthorKey>,
     reports: HashMap<String, TelemetryReport>,
-    full: bool,
+    /// How far the start of the next full round moves.
+    passed: usize,
+}
+
+/// The reply of a daemon to one ask.
+struct Reply {
+    /// The members that it asked: it has places for a few at a time, and none at times.
+    asked: Vec<AuthorKey>,
+    reports: Vec<(String, TelemetryReport)>,
 }
 
 /// A peer that the last round did not ask is asked at once, so that its links show. It is asked
 /// alone: a member refuses the third ask of one window.
 ///
-/// A full round starts `from` there in the live members, so that the ones that a cut round did not
+/// A full round starts `from` there in the live members, so that the ones that a round did not
 /// reach go first in the next one.
 fn next_round(last: &mut Option<Asked>, live: &[AuthorKey], from: usize) -> Option<Round> {
     if live.is_empty() {
@@ -251,7 +261,7 @@ async fn asked_telemetry(mesh: MeshId, nickname: Nickname, round: Round) -> Told
         let nickname = nickname.clone();
         async move {
             let answer = send::send(&command, &nickname).await.ok()?;
-            Some(reports_of(&answer))
+            reply_of(&answer)
         }
     };
     asked_batches(round, TELEMETRY_WAIT, ask).await
@@ -266,41 +276,64 @@ fn keep(telemetry: &mut HashMap<String, TelemetryReport>, told: Told, live: &[Au
     telemetry.extend(told.reports);
 }
 
-/// Ask the keys of `round`, batch by batch, so that the daemon keeps room for other calls.
+/// Ask the keys of `round`, batch by batch, so that the daemon keeps room for other calls. The
+/// ones that it had no place for are asked again, as long as the round lasts.
 async fn asked_batches<Answer>(
     round: Round,
     wait: Duration,
     ask: impl Fn(Vec<AuthorKey>) -> Answer,
 ) -> Told
 where
-    Answer: Future<Output = Option<Vec<(String, TelemetryReport)>>>,
+    Answer: Future<Output = Option<Reply>>,
 {
     let deadline = tokio::time::Instant::now() + wait;
+    let mut waiting = round.keys.clone();
     let mut told = Told {
         asked: Vec::new(),
         reports: HashMap::new(),
-        full: round.full,
+        passed: 0,
     };
-    for batch in round.keys.chunks(BATCH_MAX) {
-        let sent = ask(batch.to_vec());
-        let Ok(Some(reports)) = tokio::time::timeout_at(deadline, sent).await else {
+    let mut is_cut = false;
+    while !waiting.is_empty() && tokio::time::Instant::now() < deadline {
+        let batch = waiting.iter().copied().take(BATCH_MAX).collect();
+        let Ok(Some(reply)) = tokio::time::timeout_at(deadline, ask(batch)).await else {
+            is_cut = true;
             break;
         };
-        told.asked.extend_from_slice(batch);
-        told.reports.extend(reports);
+        if reply.asked.is_empty() {
+            tokio::time::sleep(NO_ROOM_PAUSE).await;
+        }
+        waiting.retain(|key| !reply.asked.contains(key));
+        told.asked.extend(reply.asked);
+        told.reports.extend(reply.reports);
+    }
+    if round.full {
+        let reached: HashSet<&AuthorKey> = told.asked.iter().collect();
+        let leading = round.keys.iter().take_while(|key| reached.contains(key));
+        told.passed = leading.count();
+        // A first batch that got no reply is stepped over, so that it cannot be first in every
+        // round.
+        if is_cut && told.asked.is_empty() {
+            told.passed = BATCH_MAX;
+        }
     }
     told
 }
 
-fn reports_of(answer: &str) -> Vec<(String, TelemetryReport)> {
-    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+fn reply_of(answer: &str) -> Option<Reply> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
+    let asked = answer["asked"].as_array()?.iter();
+    let asked = asked.filter_map(|key| AuthorKey::decode_hex(key.as_str()?));
     let peers = answer["peers"].as_array().into_iter().flatten();
     let reports = peers.filter_map(|peer| {
         let key = peer["key"].as_str()?;
         let report = serde_json::from_value(peer["report"].clone()).ok()?;
         Some((key.to_owned(), report))
     });
-    reports.collect()
+    Some(Reply {
+        asked: asked.collect(),
+        reports: reports.collect(),
+    })
 }
 
 fn local_clock(unix: u64) -> String {
@@ -316,18 +349,8 @@ impl Watch {
         keys.filter_map(AuthorKey::decode_hex).collect()
     }
 
-    /// Where the full round after `told` starts. A first batch that was cut is stepped over,
-    /// so that it cannot be first in every round.
-    fn start_after(from: usize, told: &Told) -> usize {
-        if told.full {
-            from.wrapping_add(told.asked.len().max(BATCH_MAX))
-        } else {
-            from
-        }
-    }
-
     fn take_in(&mut self, told: Told) {
-        self.from = Self::start_after(self.from, &told);
+        self.from = self.from.wrapping_add(told.passed);
         let live = self.live_keys();
         keep(&mut self.replies.telemetry, told, &live);
     }
@@ -378,12 +401,14 @@ impl Watch {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::{HashMap, HashSet};
+    use std::future::{Ready, ready};
     use std::time::Duration;
 
     use habilis_network::protocol::AuthorKey;
 
-    use super::{Asked, Told, Watch, asked_batches, next_round};
+    use super::{Asked, Reply, Round, Told, asked_batches, next_round};
     use crate::a2a::telemetry_asks::BATCH_MAX;
     use crate::a2a::telemetry_report::TelemetryReport;
 
@@ -414,13 +439,13 @@ mod tests {
     }
 
     /// A daemon waits for each silent member of a batch before it answers.
-    async fn answered_after_a_wait(
-        silent: [AuthorKey; 2],
-        batch: Vec<AuthorKey>,
-    ) -> Option<Vec<(String, TelemetryReport)>> {
+    async fn answered_after_a_wait(silent: [AuthorKey; 2], batch: Vec<AuthorKey>) -> Option<Reply> {
         let is_waited = batch.iter().any(|key| silent.contains(key));
         tokio::time::sleep(Duration::from_millis(if is_waited { 150 } else { 0 })).await;
-        Some(Vec::new())
+        Some(Reply {
+            asked: batch,
+            reports: Vec::new(),
+        })
     }
 
     #[tokio::test(start_paused = true)]
@@ -435,7 +460,7 @@ mod tests {
             let mut last: Option<Asked> = None;
             let round = next_round(&mut last, &keys, from).expect("a full round");
             let told = asked_batches(round, Duration::from_millis(200), ask).await;
-            from = Watch::start_after(from, &told);
+            from += told.passed;
             reached.extend(told.asked);
         }
         assert_eq!(
@@ -454,7 +479,7 @@ mod tests {
         let told = Told {
             asked: vec![key(2)],
             reports: HashMap::new(),
-            full: true,
+            passed: 1,
         };
         super::keep(&mut telemetry, told, &[key(1), key(2)]);
         let kept: Vec<&String> = telemetry.keys().collect();
@@ -465,27 +490,94 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_round_starts_at_the_first_member_not_asked() {
-        let told = |count: usize, full| Told {
-            asked: (0..count).map(key).collect(),
-            reports: HashMap::new(),
+    /// A daemon with the given places for each ask in turn, and then the same turns again.
+    fn with_places(places: &[usize]) -> impl Fn(Vec<AuthorKey>) -> Ready<Option<Reply>> {
+        let turn = Cell::new(0);
+        move |mut batch: Vec<AuthorKey>| {
+            batch.truncate(places[turn.get() % places.len()]);
+            turn.set(turn.get() + 1);
+            let report = |key: &AuthorKey| (key.to_string(), TelemetryReport::default());
+            ready(Some(Reply {
+                reports: batch.iter().map(report).collect(),
+                asked: batch,
+            }))
+        }
+    }
+
+    /// Run `rounds` full rounds of `keys`, and give how many members have a report at the end.
+    async fn reports_after(rounds: usize, keys: &[AuthorKey]) -> usize {
+        let ask = with_places(&[0, 5, 0, 0, 1]);
+        let mut telemetry = HashMap::new();
+        let (mut from, mut held) = (0, 0);
+        for _ in 0..rounds {
+            let mut last: Option<Asked> = None;
+            let round = next_round(&mut last, keys, from).expect("a full round");
+            let told = asked_batches(round, Duration::from_secs(1), &ask).await;
+            from += told.passed;
+            super::keep(&mut telemetry, told, keys);
+            assert!(
+                telemetry.len() >= held,
+                "a member not asked keeps what it told"
+            );
+            held = telemetry.len();
+        }
+        held
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_member_gets_and_keeps_a_report_when_the_daemon_has_few_places() {
+        for count in [32, 64, 100] {
+            let keys: Vec<AuthorKey> = (0..count).map(key).collect();
+            assert_eq!(
+                reports_after(count, &keys).await,
+                count,
+                "each member has its turn in a while"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_round_starts_at_the_first_member_not_asked() {
+        let keys: Vec<AuthorKey> = (0..BATCH_MAX * 2).map(key).collect();
+        let round = |full| Round {
+            keys: keys.clone(),
             full,
         };
-        assert_eq!(
-            Watch::start_after(5, &told(2 * BATCH_MAX, true)),
-            5 + 2 * BATCH_MAX,
-            "past all that were asked"
+        let wait = Duration::from_millis(50);
+        let full_of_other_calls = with_places(&[0]);
+        let none = asked_batches(round(true), wait, &full_of_other_calls).await;
+        assert!(
+            none.asked.is_empty() && none.passed == 0,
+            "with no place, the same members are first again"
         );
+        let few = asked_batches(round(true), wait, with_places(&[3, 0, 0, 0])).await;
         assert_eq!(
-            Watch::start_after(5, &told(0, true)),
-            5 + BATCH_MAX,
-            "past a cut batch"
+            few.passed,
+            few.asked.len(),
+            "the next round begins behind the last one that was reached"
         );
+        let cut = asked_batches(round(true), wait, |_| ready(None)).await;
         assert_eq!(
-            Watch::start_after(5, &told(1, false)),
-            5,
-            "a round of new members"
+            cut.passed, BATCH_MAX,
+            "a daemon too slow for 1 batch must not block the others"
+        );
+        let new = asked_batches(round(false), wait, with_places(&[BATCH_MAX])).await;
+        assert_eq!(new.passed, 0, "it is no turn of the whole list");
+    }
+
+    #[test]
+    fn a_reply_names_the_members_that_were_asked() {
+        let (alice, bob) = (key(1), key(2));
+        let answer = serde_json::json!({"ok": true, "asked": [alice, bob], "peers": []});
+        let reply = super::reply_of(&answer.to_string()).expect("a reply of this shape");
+        assert_eq!(
+            reply.asked,
+            [alice, bob],
+            "a member with no report was asked too"
+        );
+        assert!(
+            super::reply_of(r#"{"ok":false}"#).is_none(),
+            "a refusal is not a reply that asked nobody"
         );
     }
 }

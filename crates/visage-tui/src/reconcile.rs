@@ -255,6 +255,7 @@ pub fn patch_dirty<Backend: Host, S: BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::{Mounted, mount, patch};
+    use crate::tui::tag::Tag;
     use crate::tui::tui_host::TuiHost;
     use crate::view::{DivProps, View};
 
@@ -317,9 +318,14 @@ mod tests {
             .next()
             .expect("the mounted root has a box child");
 
-        assert_ne!(
-            text_node, box_node,
+        assert_eq!(
+            host.arena.get(box_node).tag,
+            Tag::Div,
             "a text node cannot become a box, so it is replaced"
+        );
+        assert_eq!(
+            box_node, text_node,
+            "else each change of shape would leak a slot"
         );
         let _ = mounted;
     }
@@ -345,6 +351,37 @@ mod tests {
             1,
             "the tail of a shorter list is freed"
         );
+    }
+
+    /// A view whose shape differs from that of the round before.
+    fn shape(round: u32) -> View {
+        if round.is_multiple_of(7) {
+            return View::text("none");
+        }
+        let rows = (0..round % 5).map(|_| row(round.is_multiple_of(2)));
+        View::div(DivProps::default(), rows.collect())
+    }
+
+    fn row(is_box: bool) -> View {
+        if is_box {
+            View::div(DivProps::default(), vec![View::text("cell")])
+        } else {
+            View::text("row")
+        }
+    }
+
+    #[test]
+    fn many_changes_of_shape_leave_the_arena_bounded() {
+        let mut host = TuiHost::new();
+        let root = host.create_root();
+        let mut mounted = mount(&mut host, root, None, View::Hole);
+        for round in 0..1000 {
+            mounted = patch(&mut host, root, mounted, shape(round));
+        }
+        // The root, the box, and 4 rows of a box and a text each.
+        let slots = host.arena.nodes.len();
+        assert!(slots <= 10, "the arena grew to {slots} with the rounds");
+        let _ = mounted;
     }
 
     #[test]

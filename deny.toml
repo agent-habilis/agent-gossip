@@ -1,7 +1,7 @@
 # cargo-deny: only the RustSec advisories gate. CI checks each lockfile of the repo with it.
 [advisories]
 ignore = [
-    # Unmaintained, with no fixed version and no known vulnerability. Paths: rmcp 3.12 and
-    # schemars 1.2, and wmi 0.18 through netwatch. habilis-network keeps the same ignore.
-    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no fixed version, no known vulnerability; via rmcp 3.12, schemars 1.2 and wmi 0.18 (netwatch)" },
+    # Unmaintained, with no fixed version and no known vulnerability. Paths: agent-gossip itself,
+    # for the local time of the screen, rmcp 3.12 and schemars 1.2, and wmi 0.18 through netwatch. habilis-network keeps the same ignore.
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no fixed version, no known vulnerability; direct, for local time, and via rmcp 3.12, schemars 1.2 and wmi 0.18 (netwatch)" },
 ]

@@ -8,8 +8,9 @@ license = "MIT"
 description = "Terminal UI from generator components: signals, layout, paint, and a minimal ANSI diff."
 publish = false
 
-# It started as a copy of `crates/visage-tui` of agent-graph, and keeps the rustc lints of that
-# repo. Clippy and `scripts/style-check` of this repo apply to it too.
+# It started as a copy of `crates/visage-tui` of agent-graph, and keeps the lints of that repo in
+# place of the lint tables of this workspace: clippy runs on it with its default lints only.
+# `clippy.toml` and `scripts/style-check` apply to it as to each crate.
 [lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
 unsafe_code = "forbid"
@@ -17,6 +18,9 @@ unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
-crossterm = "0.29"
+# `use-dev-tty`: with a pipe on stdin the keys come from `/dev/tty`, which the kqueue of macOS
+# cannot watch.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+signal-hook = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
