@@ -17,7 +17,9 @@
 .hero-text { display: grid; gap: var(--space-6); }
 .hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; font-weight: 700; }
 .hero .lead { max-width: 27em; font-size: var(--size-title3); font-weight: 500; }
-.pair { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
+/* 40px on each side keep it off the eyes of the balloon at the right edge. */
+.hero-mascot { width: min(100% - 80px, 500px); justify-self: center; }
+.mascot { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
 /* The crowd thins out before the words, which keep a plain ground. */
 .hero-crowd { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 60%; -webkit-mask: linear-gradient(to right, transparent, #000 35%); mask: linear-gradient(to right, transparent, #000 35%); }
 .crowd { display: block; width: 100%; height: 100%; }
@@ -28,8 +30,7 @@
 
 /* One blink of 0.3 s in 16 s for each balloon, and never 2 at the same time. */
 .hero svg rect { transform-box: fill-box; transform-origin: center; animation: blink 16s infinite; }
-.pair .front rect { animation-delay: 2s; }
-.pair .back rect { animation-delay: 9.5s; }
+.hero .mascot rect { animation-delay: 2s; }
 .crowd g:nth-of-type(1) rect { animation-delay: 5.5s; }
 .crowd g:nth-of-type(2) rect { animation-delay: 12.5s; }
 .crowd g:nth-of-type(3) rect { animation-delay: 0.5s; }
@@ -41,11 +42,12 @@
 @keyframes blink { 0%, 98.1%, 100% { transform: scaleY(1); } 99% { transform: scaleY(0.1); } }
 
 @media (max-width: 860px) {
-  .hero.card--solid { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 30px 22px 0; }
+  /* The same space over the letters of the title, over the mascot and under it.
+     The line box of the title starts 0.152em over its t. */
+  .hero.card--solid { --poster: clamp(4rem, 21vw, 8rem); --even: calc(30px + 0.152 * var(--poster)); grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 30px 22px var(--even); }
   .hero-text { gap: var(--space-5); }
-  .hero .poster { font-size: clamp(4rem, 21vw, 8rem); }
-  /* Off the bottom edge: the tail goes below the fold of the card. */
-  .hero-pair { width: min(100%, 440px); justify-self: center; margin-bottom: -18px; }
+  .hero .poster { font-size: var(--poster); }
+  .hero-mascot { width: min(80%, 420px); margin-top: calc(var(--even) - var(--space-5)); }
   .hero-crowd { inset: auto 0 0; width: 100%; height: 58%; -webkit-mask: linear-gradient(transparent, #000 40%); mask: linear-gradient(transparent, #000 40%); }
 }
 

@@ -22,14 +22,13 @@ const file = (viewBox: string, body: string) =>
 const art = (name: string, viewBox: string, body: string, fit = '') =>
   `<svg class="${name}" viewBox="${viewBox}"${fit} aria-hidden="true" focusable="false">${body}</svg>`
 
-// Around both balloons, with 24 units of air.
-const PAIR = '136 164 815 727'
+// Around the balloon, with a few units of air.
+const BALLOON = '152 359 544 512'
 
-/** The 2 balloons of the logo, without the tile: the large art of the hero. */
-export const pair = (): string =>
-  art('pair', PAIR, `<g class="back">${layer('light/3-partner', 'back', true)}</g><g class="front">${layer('light/4-hero', 'front', true)}</g>`)
+/** The balloon of the app icon, without the tile: the large art of the hero. */
+export const mascot = (): string => art('mascot', BALLOON, layer('light/4-hero', 'mascot', true))
 
-/** The balloons behind the pair, on a grid of 720 by 640. At scale 1 one is 225 wide. */
+/** The balloons behind the mascot, on a grid of 720 by 640. At scale 1 one is 225 wide. */
 const CROWD = [
   { x: 90, y: 70, scale: 0.8, tone: 'light' },
   { x: 360, y: 20, scale: 0.95, tone: 'deep', flip: true },
@@ -66,7 +65,7 @@ export const files = (): Record<string, string> => ({
   'logo/app-icon.svg': read('app-icon/balloon-light'),
   'logo/app-icon-dark.svg': read('app-icon/balloon-dark'),
   // The balloon of the app icon with no tile: the yellow of the dark version holds on a dark ground.
-  'logo/mark.svg': file('152 359 544 512', layer('dark/4-hero', 'h')),
+  'logo/mark.svg': file(BALLOON, layer('dark/4-hero', 'h')),
   'favicon.svg': favicon(),
 })
 

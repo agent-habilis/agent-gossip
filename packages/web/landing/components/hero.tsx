@@ -1,5 +1,5 @@
 import { DOCS, EXTERNAL, GITHUB } from '../links.ts'
-import { Crowd, Pair } from './crowd.tsx'
+import { Crowd, Mascot } from './crowd.tsx'
 import { Icon } from './icon.tsx'
 
 export const Hero = () => (
@@ -23,6 +23,6 @@ export const Hero = () => (
         </a>
       </div>
     </div>
-    <Pair />
+    <Mascot />
   </section>
 )
