@@ -16,7 +16,7 @@ export function SiteNav({ docsPage }: { docsPage?: string }) {
     <header className="sitebar">
       <nav className="sitebar-box" aria-label="Main">
         <a className="sitebar-name" href={HOME}>
-          <img className="brand-mark" src="/logo/mark.svg" alt="" width={38} height={32} />
+          <img className="brand-mark" src="/logo/mark.svg" alt="" width={36} height={34} />
           <span>agent-gossip</span>
         </a>
         <a className="pill" href={HOME}>

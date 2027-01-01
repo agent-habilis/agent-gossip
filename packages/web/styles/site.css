@@ -37,7 +37,7 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
    bar that comes first does not move. No safe area in it: Safari puts the page under
    its own bar, and still gives an inset when that bar is folded. */
 .sitebar { z-index: 40; top: var(--gap); padding: 0; }
-.brand-mark { width: 38px; height: 32px; }
+.brand-mark { width: 36px; height: 34px; }
 .sitebar-box > .pill { color: var(--text-quiet); }
 .sitebar-box > .pill[aria-current] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
 @media (hover: hover) { .sitebar-box > .pill:hover { color: var(--text-strong); } }

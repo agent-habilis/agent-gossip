@@ -65,8 +65,8 @@ function favicon(): string {
 export const files = (): Record<string, string> => ({
   'logo/app-icon.svg': read('app-icon/balloon-light'),
   'logo/app-icon-dark.svg': read('app-icon/balloon-dark'),
-  // No tile. The yellow and amber of the dark version hold on a dark ground.
-  'logo/mark.svg': file('130 179 827 697', `${layer('dark/3-partner', 'p')}${layer('dark/4-hero', 'h')}`),
+  // The balloon of the app icon with no tile: the yellow of the dark version holds on a dark ground.
+  'logo/mark.svg': file('152 359 544 512', layer('dark/4-hero', 'h')),
   'favicon.svg': favicon(),
 })
 

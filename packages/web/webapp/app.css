@@ -72,7 +72,7 @@ html body {
   border-radius: 8px;
 }
 .app-crumb { flex: 1; min-width: 0; overflow: hidden; }
-.app-brand img { width: 28px; height: 24px; }
+.app-brand img { width: 27px; height: 25px; }
 .app-link {
   color: var(--fg-muted);
   font-family: var(--app-sans);
@@ -139,7 +139,7 @@ button[data-variant="primary"]:focus-visible { outline-color: var(--fg); }
 .app-card > * { max-width: 100%; }
 .app-card button[data-variant] { width: 100%; min-height: 44px; }
 .app-card div[data-width] { min-height: 44px; }
-.app-card img { width: 114px; height: 96px; }
+.app-card img { width: 102px; height: 96px; }
 .app-title { margin: 0; font-family: var(--app-sans); font-size: 1.6rem; line-height: 1.2; }
 .app-foot {
   flex-shrink: 0;

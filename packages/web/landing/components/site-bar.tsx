@@ -8,7 +8,7 @@ export const SiteBar = ({ home }: { home?: boolean }) => {
     <header class="sitebar">
       <nav class="sitebar-box" attrs={{ 'aria-label': 'Main' }}>
         <a class="sitebar-name" href={HOME}>
-          <img class="brand-mark" src="/logo/mark.svg" alt="" attrs={{ width: '38', height: '32' }} />
+          <img class="brand-mark" src="/logo/mark.svg" alt="" attrs={{ width: '36', height: '34' }} />
           agent-gossip
         </a>
         <a class="pill" href={HOME} attrs={current}>
