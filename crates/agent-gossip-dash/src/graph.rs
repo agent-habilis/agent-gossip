@@ -216,6 +216,12 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
+/// The model as a card says it: without the maker of a Claude model, whose room the version needs.
+fn card_model(model: &str) -> &str {
+    let rest = model.strip_prefix("Claude ").map(str::trim_start);
+    rest.filter(|rest| !rest.is_empty()).unwrap_or(model)
+}
+
 /// The card of an agent has a row for its harness and one for its model, empty until it tells
 /// them.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
@@ -285,9 +291,10 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     if peer.is_observer {
         rows.push(plain(OBSERVER, "observer"));
     } else {
-        for (icon, told) in [(HARNESS, &peer.harness), (MODEL, &peer.model)] {
+        let model = peer.model.as_deref().map(card_model);
+        for (icon, told) in [(HARNESS, peer.harness.as_deref()), (MODEL, model)] {
             let blank = || text(color, " ");
-            rows.push(told.as_deref().map_or_else(blank, |told| plain(icon, told)));
+            rows.push(told.map_or_else(blank, |told| plain(icon, told)));
         }
     }
     // This screen has no round trip to itself.
@@ -327,5 +334,27 @@ pub(crate) fn span(seconds: i32) -> String {
         ..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
         _ => format!("{}h", seconds / 3600),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::graph::card_model;
+
+    #[test]
+    fn only_a_maker_before_another_word_leaves_the_name_of_a_model() {
+        for (told, shown) in [
+            ("Claude Opus 5.6", "Opus 5.6"),
+            ("Claude Sonnet 5.6", "Sonnet 5.6"),
+            ("Claude Haiku 5.5", "Haiku 5.5"),
+            ("Claude Fable 5.2", "Fable 5.2"),
+            ("Claude", "Claude"),
+            ("Claude ", "Claude "),
+            ("Claudette 2", "Claudette 2"),
+            ("claude-opus-5-6", "claude-opus-5-6"),
+            ("gpt-5 Claude ", "gpt-5 Claude "),
+        ] {
+            assert_eq!(card_model(told), shown, "{told:?}");
+        }
     }
 }

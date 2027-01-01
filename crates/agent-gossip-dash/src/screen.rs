@@ -3477,6 +3477,26 @@ mod tests {
     }
 
     #[test]
+    fn the_cards_of_the_mock_show_their_harness_and_model_whole() {
+        let size = (150, 200);
+        let shown = shown_at(60);
+        let told = shown.scene(size).topology;
+        let models = told.peers.iter().filter_map(|peer| peer.model.as_deref());
+        assert!(
+            models.clone().any(|model| model == "Claude Sonnet 5.6"),
+            "as a real agent sends it: {:?}",
+            models.collect::<Vec<_>>()
+        );
+        let drawn = frame(&shown, size).join("\n");
+        for whole in ["Claude Code", "Sonnet 5.6", "Opus 5.6", "Haiku 5.5"] {
+            assert!(drawn.contains(whole), "{whole}: {drawn}");
+        }
+        for model in ["Claude Sonnet", "Claude Opus", "Claude Haiku"] {
+            assert!(!drawn.contains(model), "{model}: {drawn}");
+        }
+    }
+
+    #[test]
     fn a_card_keeps_a_row_for_a_harness_and_a_model_with_no_dash() {
         let size = (150, 200);
         let mut topology = mixed();

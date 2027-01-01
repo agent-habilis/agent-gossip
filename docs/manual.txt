@@ -1097,7 +1097,8 @@ COMMANDS
               15. It shows each peer with the harness and model of its
               meta entry, or as an observer in place of them. The card of
               an agent keeps a row for each of the two, empty until the
-              agent tells it. The title
+              agent tells it. A card names a model without a leading
+              `Claude `, as `Opus 5.6`. The title
               counts the agents, the quiet ones too, and no observer, and
               its icon tells the visibility of the gossip. Each card has
               the icon of the kind of its computer. The screen shows the
