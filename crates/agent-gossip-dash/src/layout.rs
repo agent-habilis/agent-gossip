@@ -10,16 +10,17 @@ use crate::widgets::{BOX_ROWS, BOX_SIDES};
 pub(crate) const CARD_SIDES: i32 = 4;
 /// The icon before each text, and a space.
 const ICON: i32 = 2;
-/// The columns of the longest ping or time of silence of a card, such as `quiet 99h`.
-const STATUS_WIDTH: usize = 9;
-/// The columns of the text in a card. The low end is for the status and the progress, which
-/// change all the time and must not move the cards. A longer text than the high end is cut.
+/// The columns of the text in the card of the viewer. A longer text than the high end is cut.
 const CARD_TEXT: (i32, i32) = (10, 26);
-/// Two borders, the nickname, the status and the progress of the open tasks: the card of an agent
-/// that tells no harness and no model.
-const BARE_HEIGHT: i32 = 5;
-/// Two borders, the nickname and `observer`. The observer is alone on its line.
-const OBSERVER_HEIGHT: i32 = 4;
+/// The columns of text that the card of an agent has from the start, for a harness and a model
+/// that arrive late. With 9 agents, 3 such cards fit on a line of an 80-column terminal. Only a
+/// longer nickname makes a card wider.
+const AGENT_TEXT: i32 = 14;
+/// Two borders, the nickname, the harness, the model, the status and the progress of the open
+/// tasks, with each of them told or not.
+const AGENT_HEIGHT: i32 = 7;
+/// Two borders, the nickname and `observer`. The viewer is alone on its line.
+const VIEWER_HEIGHT: i32 = 4;
 /// The columns between two cards. Three lines with a free column at each side go through it.
 const GAP: i32 = 7;
 /// The columns that a side lane of the window takes.
@@ -196,12 +197,12 @@ impl Route {
         })
     }
 
-    /// Takes the end at `peer` one row up, from the row `below` its card.
-    fn shorten(&mut self, peer: usize, below: i32) {
+    /// Takes the end at `peer` up by `rows`, from the row `below` its card.
+    fn shorten(&mut self, peer: usize, (below, rows): (i32, i32)) {
         let last = self.points.len() - 1;
         for (end, at) in [(self.ends.0, 0), (self.ends.1, last)] {
             if end == peer && self.points[at].1 == below {
-                self.points[at].1 -= 1;
+                self.points[at].1 -= rows;
             }
         }
     }
@@ -226,7 +227,7 @@ impl Layout {
             Some(_) | None => placement.insert(Placement::fresh(topology, width)),
         };
         let mut layout = placement.drawn(topology);
-        layout.cut_idle_cards(topology);
+        layout.cut_cards(topology);
         layout.end_at_the_drawing();
         layout
     }
@@ -428,16 +429,21 @@ impl Layout {
         self.routes[at].places(&shown[at]).iter().any(is_off)
     }
 
-    /// Takes the row for the progress off each card with no open task, and takes its lines on to
-    /// the border. All that is placed and routed counts the row, so that a task moves nothing else.
-    fn cut_idle_cards(&mut self, topology: &Topology) {
-        // The observer is a party to no task, so its card has no such row.
-        let idle = self.cards.iter_mut().filter(|card| card.peer != 0);
-        for card in idle.filter(|card| topology.progress(card.peer).is_none()) {
+    /// Takes off each card the rows that it has nothing for, and takes its lines on to the border.
+    /// All that is placed and routed counts the rows, so that a role or a task moves nothing else.
+    fn cut_cards(&mut self, topology: &Topology) {
+        // The card of the viewer has no room to spare.
+        for card in self.cards.iter_mut().filter(|card| card.peer != 0) {
+            let rows = if topology.peers[card.peer].is_observer {
+                // The borders, the nickname, `observer` and its ping.
+                AGENT_HEIGHT - VIEWER_HEIGHT - 1
+            } else {
+                i32::from(topology.progress(card.peer).is_none())
+            };
             let below = card.top + card.height;
-            card.height -= 1;
+            card.height -= rows;
             for route in &mut self.routes {
-                route.shorten(card.peer, below);
+                route.shorten(card.peer, (below, rows));
             }
         }
     }
@@ -495,70 +501,24 @@ fn links_by_key(topology: &Topology) -> Vec<usize> {
     order
 }
 
-/// A card as it was placed: its width is from the texts that it had then.
+/// A card as it was placed: its width is from the nickname that it had then.
 #[derive(Debug, Clone)]
 struct Slot {
     key: String,
     width: i32,
-    is_observer: bool,
-    has: Has,
-}
-
-/// What a card had room for, from the first time that it was known.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is a part of a card that arrives on its own"
-)]
-#[derive(Debug, Clone, Copy)]
-struct Has {
-    harness: bool,
-    model: bool,
-    pane: bool,
-    computer: bool,
 }
 
 impl Slot {
     fn new(topology: &Topology, peer: usize) -> Self {
-        let told = &topology.peers[peer];
-        let computer = shown_computer(told).is_some();
         Self {
-            key: told.key.clone(),
+            key: topology.peers[peer].key.clone(),
             width: card_width(topology, peer),
-            is_observer: told.is_observer,
-            has: Has {
-                harness: told.harness.is_some(),
-                model: told.model.is_some(),
-                pane: told.open_pane().is_some(),
-                computer,
-            },
         }
-    }
-
-    /// Takes `now` when it knows a role, a harness, a model or a pane that had not arrived, and tells
-    /// whether it did. What had arrived keeps its room, so that it lays out the graph one time.
-    fn read_first(&mut self, now: Self) -> bool {
-        let is_first = (now.is_observer && !self.is_observer)
-            || (now.has.harness && !self.has.harness)
-            || (now.has.model && !self.has.model)
-            || (now.has.pane && !self.has.pane)
-            || (now.has.computer && !self.has.computer);
-        if is_first {
-            *self = Self {
-                has: Has {
-                    harness: self.has.harness || now.has.harness,
-                    model: self.has.model || now.has.model,
-                    pane: self.has.pane || now.has.pane,
-                    computer: self.has.computer || now.has.computer,
-                },
-                ..now
-            };
-        }
-        is_first
     }
 }
 
-/// Where the cards are. It changes only when a peer comes or goes, when its harness, model or pane
-/// is first known, and with the width of the window, so that the graph holds still.
+/// Where the cards are. It changes only when a peer comes or goes, and with the width of the
+/// window, so that the graph holds still.
 #[derive(Debug, Clone)]
 pub(crate) struct Placement {
     width: i32,
@@ -710,8 +670,7 @@ impl Placement {
         self.width == width && (self.lines.len() < 2 || slots.any(stays))
     }
 
-    /// Takes out who left, adds who came, and reads what a card waited for. The others keep
-    /// their line and their order.
+    /// Takes out who left and adds who came. The others keep their line and their order.
     fn follow(mut self, topology: &Topology) -> Self {
         let peers = topology.peers.iter().enumerate();
         let by_key = peers.map(|(index, peer)| (peer.key.as_str(), index));
@@ -722,11 +681,7 @@ impl Placement {
             let before = line.len();
             line.retain(|slot| peer_of.contains_key(slot.key.as_str()));
             is_changed |= line.len() != before;
-            for slot in line {
-                here.insert(slot.key.clone());
-                let peer = peer_of[slot.key.as_str()];
-                is_changed |= slot.read_first(Slot::new(topology, peer));
-            }
+            here.extend(line.iter().map(|slot| slot.key.clone()));
         }
         let mut came: Vec<usize> = (0..topology.peers.len()).collect();
         came.retain(|peer| !here.contains(&topology.peers[*peer].key));
@@ -786,7 +741,7 @@ impl Placement {
                     left,
                     top: 0,
                     width,
-                    height: card_height(peer, slot),
+                    height: card_height(peer),
                 };
                 left += width + GAP;
                 Some(card)
@@ -847,33 +802,26 @@ fn walk(next_to: &[Vec<usize>], start: usize, (seen, layers): (&mut [bool], &mut
     }
 }
 
-/// A card is as wide as its longest text needs.
+/// The card of the viewer is as wide as its nickname needs. Each other one has room for all that an
+/// agent can tell, whether it has told it or not, and also when it turns out to be an observer.
 fn card_width(topology: &Topology, peer: usize) -> i32 {
-    let name = topology.name(peer);
-    let peer = &topology.peers[peer];
-    let told = [peer.harness.as_ref(), peer.model.as_ref()];
-    let cells = told.into_iter().flatten();
-    let cells = cells.map(|text| width::string_width(text));
-    // The icon of the pane is in the row of the nickname, a space after it.
-    let icon = if peer.open_pane().is_some() { 2 } else { 0 };
-    let mut named = width::string_width(&name) + icon;
-    // The longest ping or `quiet` text, a space and the icon of the computer.
-    if shown_computer(peer).is_some() {
-        named = named.max(STATUS_WIDTH + 2);
-    }
-    let cells = i32::try_from(cells.fold(named, usize::max)).unwrap_or(i32::MAX);
-    cells.clamp(CARD_TEXT.0, CARD_TEXT.1) + ICON + CARD_SIDES
+    let name = width::string_width(&topology.name(peer));
+    let name = i32::try_from(name).unwrap_or(i32::MAX);
+    let text = if peer == 0 {
+        name.clamp(CARD_TEXT.0, CARD_TEXT.1)
+    } else {
+        // The icon of the pane is in the row of the nickname, a space after it.
+        name.saturating_add(2).clamp(AGENT_TEXT, CARD_TEXT.1)
+    };
+    text + ICON + CARD_SIDES
 }
 
 /// The height with the row for the progress of the open tasks, the room that a card is given.
-fn card_height(peer: usize, slot: &Slot) -> i32 {
+fn card_height(peer: usize) -> i32 {
     if peer == 0 {
-        OBSERVER_HEIGHT
-    } else if slot.is_observer {
-        // It has no tasks, and so no row for their progress. Its ping has one.
-        OBSERVER_HEIGHT + 1
+        VIEWER_HEIGHT
     } else {
-        BARE_HEIGHT + i32::from(slot.has.harness) + i32::from(slot.has.model)
+        AGENT_HEIGHT
     }
 }
 

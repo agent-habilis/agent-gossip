@@ -1095,7 +1095,9 @@ COMMANDS
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
-              meta entry, or as an observer in place of them. The title
+              meta entry, or as an observer in place of them. The card of
+              an agent keeps a row for each of the two, empty until the
+              agent tells it. The title
               counts the agents, the quiet ones too, and no observer, and
               its icon tells the visibility of the gossip. Each card has
               the icon of the kind of its computer. The screen shows the
@@ -1143,7 +1145,7 @@ COMMANDS
               it ended. When the daemon does not answer, the screen says
               for how long. A card keeps its
               place until a peer comes or goes, or the window changes
-              its width.
+              its size.
 
        dash --mock
               Open the full-screen view with a made-up gossip. `m` changes

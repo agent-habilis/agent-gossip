@@ -216,8 +216,8 @@ const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// A card has a row for each thing that it can say: no row for a harness or a model that the peer
-/// does not tell.
+/// The card of an agent has a row for its harness and one for its model, empty until it tells
+/// them.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_viewer = card.peer == 0;
@@ -285,8 +285,10 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     if peer.is_observer {
         rows.push(plain(OBSERVER, "observer"));
     } else {
-        rows.extend(peer.harness.as_deref().map(|told| plain(HARNESS, told)));
-        rows.extend(peer.model.as_deref().map(|told| plain(MODEL, told)));
+        for (icon, told) in [(HARNESS, &peer.harness), (MODEL, &peer.model)] {
+            let blank = || text(color, " ");
+            rows.push(told.as_deref().map_or_else(blank, |told| plain(icon, told)));
+        }
     }
     // This screen has no round trip to itself.
     if !is_viewer {
