@@ -79,10 +79,63 @@
 .article .features strong { display: flex; gap: var(--space-2); color: var(--yellow); font-size: var(--size-lead); font-weight: 600; }
 .article .features p { margin: 0; }
 
-/* Steps: numbered discs on a rule down the left. */
-.nextra-steps { --step: 2rem; counter-reset: step; margin-bottom: var(--space-4); padding-left: calc(var(--step) + var(--space-4)); background: linear-gradient(var(--yellow), var(--yellow)) no-repeat calc(var(--step) / 2) 0 / 1px 100%; }
-.article .nextra-steps :is(h2, h3, h4) { position: relative; counter-increment: step; margin-top: var(--space-5); font-size: var(--size-h3); }
-.nextra-steps :is(h2, h3, h4)::before { content: counter(step); position: absolute; top: 50%; left: calc((var(--step) + var(--space-4)) * -1); translate: 0 -50%; display: grid; place-items: center; width: var(--step); height: var(--step); border-radius: 50%; background: var(--yellow); color: var(--on-accent); font-size: var(--size-label); font-weight: 700; }
+/* Connected steps: numbered circles on a line, all gray, so the titles lead. The
+   same names and values as on our other sites. Each step draws the line from its
+   circle down to the next one, so the line ends at the last circle. */
+.article .connected-steps {
+  --step: 2rem;
+  --step-gap: var(--space-5);
+  /* from the top of a step to the middle of the first line of its title, also of a title that takes 2 */
+  --step-mid: calc(var(--size-h3) * 0.61);
+  --step-bg: var(--gray4);
+  --step-line: var(--gray3);
+  /* between a circle and the line, above and below */
+  --step-line-gap: 6px;
+  counter-reset: step;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--step-gap);
+  margin-top: var(--step-gap);
+  padding: 0;
+  list-style: none;
+}
+.article .connected-steps > li { position: relative; margin: 0; padding-left: calc(var(--step) + var(--space-4)); }
+.connected-steps > li > :last-child { margin-bottom: 0; }
+.connected-steps > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--step-mid) + var(--step) / 2 + var(--step-line-gap));
+  bottom: calc(var(--step) / 2 + var(--step-line-gap) - var(--step-gap) - var(--step-mid));
+  left: calc(var(--step) / 2 - 1px);
+  width: 2px;
+  border-radius: 1px;
+  background: var(--step-line);
+}
+.article .connected-steps :is(h2, h3, h4) { position: relative; counter-increment: step; margin-top: 0; font-size: var(--size-h3); }
+.connected-steps :is(h2, h3, h4)::before {
+  content: counter(step);
+  position: absolute;
+  top: var(--step-mid);
+  left: calc((var(--step) + var(--space-4)) * -1);
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: var(--step);
+  height: var(--step);
+  border-radius: 50%;
+  background: var(--step-bg);
+  color: var(--label);
+  font: 700 15px/1 var(--font-rounded);
+}
+@media (prefers-contrast: more) {
+  .article .connected-steps { --step-line: var(--gray); }
+  .connected-steps :is(h2, h3, h4)::before { box-shadow: inset 0 0 0 1px var(--gray); }
+}
+@media (forced-colors: active) {
+  .article .connected-steps { --step-line: CanvasText; }
+  .connected-steps :is(h2, h3, h4)::before { border: 1px solid CanvasText; }
+}
 
 /* A file tree is a code block. Folders are buttons; the symbols are ours. */
 .article ul.nextra-filetree, .nextra-filetree ul { list-style: none; }
