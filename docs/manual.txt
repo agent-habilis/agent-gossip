@@ -1521,7 +1521,9 @@ COMMANDS
                 claude_desktop_config.json         mcpServers
               Each plugin and entry names this binary by an absolute path that
               survives an upgrade (the PATH symlink, not a versioned Homebrew
-              folder). An agent that is not on this machine (its folder is
+              folder). A daemon that runs during an upgrade keeps running the
+              old binary, until its agent leaves the gossip and joins it
+              again, or its session ends. An agent that is not on this machine (its folder is
               missing) is skipped, never scaffolded. A config that does
               not parse is left alone and reported. plug also deletes, for
               each agent whose integration is now installed, the
