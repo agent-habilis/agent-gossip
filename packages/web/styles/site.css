@@ -44,7 +44,9 @@
   --size-h3: var(--type-title-2);
   --size-title3: var(--type-title-3);
   --size-lead: var(--type-body); --line-lead: var(--type-body-line);
-  --size-body: var(--type-subhead); --line-body: var(--type-subhead-line);
+  /* the second line of a row, and the description in a box */
+  --type-second: var(--type-subhead); --type-second-line: var(--type-subhead-line);
+  --size-body: var(--type-second); --line-body: var(--type-second-line);
   --size-label: var(--type-footnote);
   --size-caption: var(--type-caption-1);
   --size-caption2: var(--type-caption-2);
