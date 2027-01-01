@@ -8,7 +8,7 @@ use super::a2a::a2a;
 use super::ack::ack;
 use super::args::{self, Cli, Commands};
 use super::create::create;
-use super::dashboard_cmd::dashboard_cmd;
+use super::dash_cmd::dash_cmd;
 use super::install_tuning::install_tuning;
 use super::invite::invite;
 use super::join::join;
@@ -90,7 +90,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Invite { options } => invite(options).await,
         Commands::State { action } => state(action).await,
         Commands::Meta { action } => meta(action).await,
-        Commands::Dashboard { options } => dashboard_cmd(options).await,
+        Commands::Dash { options } => dash_cmd(options).await,
         Commands::Topology { options } => topology_cmd(options).await,
         Commands::Ready { options } => ready_state_file::ready(options).await,
         Commands::Discover { options } => {

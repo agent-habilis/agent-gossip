@@ -38,7 +38,7 @@ fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
     let Some(given) = given else {
         return match local {
             [] => bail!(
-                "no gossip on this machine. Give one: `agent-gossip dashboard <gossip id or invite>`"
+                "no gossip on this machine. Give one: `agent-gossip dash <gossip id or invite>`"
             ),
             [only] => Ok(only.mesh.clone()),
             several => bail!(
@@ -60,7 +60,7 @@ fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
         [only] => Ok(only.mesh.clone()),
         [] => bail!(
             "no gossip named {wanted} on this machine. Give its id or an invite: \
-             `agent-gossip dashboard <gossip id or invite>`"
+             `agent-gossip dash <gossip id or invite>`"
         ),
         several => bail!(
             "several gossips are named {wanted}. Run one of:\n{}",
@@ -193,9 +193,7 @@ mod tests {
     fn with_no_gossip_here_the_error_says_how_to_give_one() {
         let error = observe::chosen(None, &[]).expect_err("there is nothing to watch");
         assert!(
-            error
-                .to_string()
-                .contains("agent-gossip dashboard <gossip id"),
+            error.to_string().contains("agent-gossip dash <gossip id"),
             "got: {error}"
         );
     }
