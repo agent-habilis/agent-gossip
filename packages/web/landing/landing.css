@@ -70,14 +70,31 @@
 .features { display: grid; gap: var(--space-5); }
 /* The boxes are as far from each other as from the edge of the section. */
 .features .bento { gap: var(--inset); }
-/* Flex, and no size container: in Safari on iOS a row could keep the minimum
-   height of these cards, and the text went out at the bottom. */
-.feature { display: flex; flex-direction: column; gap: var(--space-2); container-type: normal; border-radius: var(--radius-inner); background: var(--fill3); }
-/* At the bottom of the card: the room that is left is over it. */
-.feature .feature-text { margin-top: auto; color: var(--text-strong); }
-.feature .i-badge { margin-bottom: var(--space-2); background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--yellow); }
+/* Gray cards, so the titles lead: the same names and values as on our other sites.
+   Flex, and no size container or minimum height: in Safari on iOS a row could keep
+   the minimum height of these cards, and the text went out at the bottom. */
+.feature {
+  --feature-pad: 20px;
+  --feature-gap: 16px;
+  --feature-badge: 40px;
+  --feature-badge-bg: var(--gray3);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 0;
+  min-height: 0;
+  container-type: normal;
+  padding: var(--feature-pad);
+  border-radius: var(--radius-inner);
+  background: var(--fill3);
+}
+/* .i is 1.25em: the symbol is 22px */
+.feature .i-badge { box-sizing: border-box; width: var(--feature-badge); height: var(--feature-badge); margin-bottom: var(--feature-gap); background: var(--feature-badge-bg); color: var(--label); font-size: calc(22px / 1.25); }
+.feature .h3 { margin-bottom: 4px; font-family: var(--font-rounded); font-size: 20px; font-weight: 600; }
+.feature-text { color: var(--text-quiet); font-size: 15px; text-wrap: pretty; }
+@media (max-width: 430px) { .feature { --feature-pad: 16px; } }
+@media (forced-colors: active) { .feature .i-badge { border: 1px solid CanvasText; } }
 @media (max-width: 639px) {
-  .feature { min-height: 0; }
   /* The buttons share the width of their row. */
   .fill-row > .btn { flex: 1 1 0; }
 }
