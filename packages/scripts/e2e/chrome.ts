@@ -170,6 +170,17 @@ export class Browser {
     await this.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
   }
 
+  /** Type `text` in place of what a field holds, as a person does: React does not see a value that a script sets. */
+  async type(selector: string, text: string): Promise<void> {
+    await this.see(selector)
+    await this.evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`)
+    await this.send('Input.insertText', { text })
+  }
+
+  async resize(width: number, height: number): Promise<void> {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+  }
+
   /** Put `text` in a field and press Enter. */
   async enter(selector: string, text: string): Promise<void> {
     await this.see(selector)

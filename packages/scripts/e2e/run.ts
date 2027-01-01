@@ -138,6 +138,20 @@ async function routing(): Promise<void> {
   })
 }
 
+async function docsSearch(tab: Browser): Promise<void> {
+  await test('a search stays when the width crosses the breakpoint of the docs', async () => {
+    const shown = `[...document.querySelectorAll('.docs-search input')].filter((field) => field.checkVisibility()).map((field) => field.value).join()`
+    await tab.resize(1280, 800)
+    await tab.goto(`${BASE}/docs/`)
+    await tab.type('.docs-side input', 'password')
+    await tab.see('.search-results a')
+    for (const width of [720, 721]) {
+      await tab.resize(width, 800)
+      equal(await tab.evaluate(shown), 'password', `the search field at ${width} px`)
+    }
+  })
+}
+
 async function frontDoor(tab: Browser): Promise<void> {
   await test('the front door offers create and join, with no console error', async () => {
     await tab.goto(`${BASE}/app/`)
@@ -372,6 +386,7 @@ try {
   for (const name of ['one', 'two']) browsers.push(await Browser.launch(join(profiles, name), BEFORE_LOAD))
   const [one, two] = browsers
   assert(one && two, 'both browsers start')
+  await docsSearch(one)
   await frontDoor(one)
   await webmcp(one)
   await twoBrowsers(one, two)

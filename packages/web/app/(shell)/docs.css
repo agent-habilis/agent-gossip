@@ -114,7 +114,6 @@
 .pager .btn { min-height: var(--control-lg); border-radius: calc(var(--control-lg) / 2); }
 
 /* ---- search ---- */
-.page-search { display: none; }
 .docs-search { position: relative; }
 .docs-search .field { justify-content: flex-start; padding-inline: var(--space-4) var(--nest); cursor: text; }
 /* visage gives the first span of a field all of its width: here it is the symbol. */
@@ -140,9 +139,10 @@
 /* Under the breakpoint of the hamburger (styles/site.css), which takes the place
    of the side menu. */
 @media (max-width: 720px) {
-  .docs { grid-template-columns: minmax(0, 1fr); }
-  .docs-side { display: none; }
+  .docs { grid-template-columns: minmax(0, 1fr); row-gap: calc(var(--gap) + var(--space-3)); }
+  /* No box of its own, but not hidden: the search field in it goes above the article. */
+  .docs-side { display: contents; }
+  .sidebar { display: none; }
   .docs > .article { grid-column: 1; }
-  .page-search { display: block; margin-bottom: var(--space-3); }
   .search-results { width: 100%; }
 }

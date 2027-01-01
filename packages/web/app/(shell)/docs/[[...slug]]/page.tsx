@@ -1,7 +1,6 @@
 import { notFound } from 'next/navigation'
 import { importPage } from 'nextra/pages'
 
-import { Search } from '@/components/Search'
 import { SideNav, SiteFooter, SiteNav } from '@/components/Shell'
 import { DOC_PAGES as PAGES } from '@/landing/links'
 
@@ -36,11 +35,6 @@ export default async function DocsPage(props: Props) {
   return (
     <div className="site">
       <SiteNav docsPage={PAGES[index].href} />
-
-      {/* The search field of a narrow screen, which has no side menu. */}
-      <div className="page-search">
-        <Search />
-      </div>
 
       <div className="docs">
         <SideNav title="Docs" items={items} search />
