@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 
+import { PAGE_FADE_CSS, PAGE_FADE_SCRIPT } from '@/styles/pageFade'
+
 export const metadata: Metadata = {
   metadataBase: new URL('https://agent-gossip.com'),
   // Absolute: this root has no title template, and the webapp is not "a page
@@ -30,6 +32,8 @@ export default function WebappLayout({ children }: { children: ReactNode }) {
           runs, so a hard reload never flashes white (see webapp/app.css).
         */}
         <style>{`html { color-scheme: dark; background: #000; color: #fff; }`}</style>
+        <style>{PAGE_FADE_CSS}</style>
+        <script dangerouslySetInnerHTML={{ __html: PAGE_FADE_SCRIPT }} />
       </head>
       <body>{children}</body>
     </html>

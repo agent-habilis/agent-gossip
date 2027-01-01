@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { PAGE_FADE_CSS, PAGE_FADE_SCRIPT } from '../styles/pageFade.ts'
 import { staticHtml } from './static-html.ts'
 
 // Run it from this folder, as Bun takes the JSX runtime from the tsconfig of the cwd.
@@ -43,6 +44,8 @@ const document_ = (title: string, body: string) => `<!doctype html>
 <meta name="twitter:image" content="https://agent-gossip.com/og-ghosts.png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/logo/apple-touch-icon.png">
+<style>${PAGE_FADE_CSS}</style>
+<script>${PAGE_FADE_SCRIPT}</script>
 <link rel="stylesheet" href="/landing/style.css">
 <script type="module" src="/landing/client.js"></script>
 </head>
