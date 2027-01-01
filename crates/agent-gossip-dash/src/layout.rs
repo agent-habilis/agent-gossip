@@ -569,8 +569,6 @@ pub(crate) struct Placement {
     /// The ways of a full mesh of the peers. The links that there are take theirs from here, so
     /// that a link that comes back has its old way.
     mesh: Mesh,
-    /// The rows of each channel, which only grow until the cards are placed anew.
-    rows: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -578,14 +576,34 @@ struct Mesh {
     /// The key of each peer index that `routed` holds.
     keys: Vec<String>,
     routed: Routed,
+    /// The rows of each channel. They are for the full mesh, with the links that are there or
+    /// not, so that a link that comes moves no card.
+    rows: Vec<i32>,
 }
 
 impl Mesh {
     fn new(topology: &Topology, cards: &[Vec<Card>], width: i32) -> Self {
         let keys = topology.peers.iter().map(|peer| peer.key.clone()).collect();
         let routed = best_route(&full_mesh(topology), cards, width);
-        Self { keys, routed }
+        let rows = channel_rows(&routed.ways, routed.lines.len());
+        Self { keys, routed, rows }
     }
+}
+
+/// The rows that each of `count` channels needs for `ways`.
+fn channel_rows(ways: &[Way], count: usize) -> Vec<i32> {
+    let used = tracks_used(ways, count).into_iter().enumerate();
+    let rows = used.map(|(channel, (_, tracks))| {
+        let is_crossed = ways
+            .iter()
+            .any(|way| way.first <= channel && channel <= way.last());
+        // A row under the card, the sideways lines, and a row over the next card.
+        let lines = tracks + 1 + i32::from(channel + 1 < count);
+        // The box goes under the sideways lines, on a part that goes down.
+        let room = if is_crossed { tracks + BOX_GAP } else { 0 };
+        lines.max(room)
+    });
+    rows.collect()
 }
 
 /// The cards line by line, and the way of each link over them.
@@ -614,7 +632,6 @@ impl Placement {
                 lanes,
                 lines: Vec::new(),
                 mesh: Mesh::default(),
-                rows: Vec::new(),
             };
             for layer in &layers {
                 placement.lines.push(layer.iter().map(slot).collect());
@@ -637,22 +654,9 @@ impl Placement {
     }
 
     /// The cards and the way of each link that there is.
-    fn drawn(&mut self, topology: &Topology) -> Layout {
+    fn drawn(&self, topology: &Topology) -> Layout {
         let (mut cards, ways, undrawn) = self.present(topology);
-        self.rows.resize(cards.len(), 0);
-        let used = tracks_used(&ways, cards.len());
-        let count = cards.len();
-        for (channel, (rows, (_, tracks))) in self.rows.iter_mut().zip(used).enumerate() {
-            let is_crossed = ways
-                .iter()
-                .any(|way| way.first <= channel && channel <= way.last());
-            // A row under the card, the sideways lines, and a row over the next card.
-            let lines = tracks + 1 + i32::from(channel + 1 < count);
-            // The box goes under the sideways lines, on a part that goes down.
-            let room = if is_crossed { tracks + BOX_GAP } else { 0 };
-            *rows = (*rows).max(lines).max(room);
-        }
-        let layout = lay_out(&mut cards, &ways, &self.rows);
+        let layout = lay_out(&mut cards, &ways, &self.mesh.rows);
         Layout {
             undrawn,
             width: self.width,
@@ -736,7 +740,6 @@ impl Placement {
         }
         self.wrap();
         self.mesh = Mesh::new(topology, &self.cards(topology), self.width);
-        self.rows.clear();
         self
     }
 

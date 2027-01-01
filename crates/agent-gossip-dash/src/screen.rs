@@ -760,6 +760,75 @@ mod tests {
         }
     }
 
+    /// `all`, and `all` where every second agent only looks.
+    fn with_observers(all: Topology) -> [Topology; 2] {
+        let mut watched = all.clone();
+        for peer in watched.peers.iter_mut().skip(1).step_by(2) {
+            peer.is_observer = true;
+        }
+        [all, watched]
+    }
+
+    /// The orders in which `count` links come: as listed, the other way round, and every second
+    /// one before the others.
+    fn link_orders(count: usize) -> [Vec<usize>; 3] {
+        let listed: Vec<usize> = (0..count).collect();
+        let reversed = listed.iter().rev().copied().collect();
+        let (even, odd): (Vec<usize>, Vec<usize>) = listed.iter().partition(|link| *link % 2 == 0);
+        let split = [odd, even].concat();
+        [listed, reversed, split]
+    }
+
+    /// A screen that opens on `all` with the links in `here` only, and then gets the others one
+    /// by one in `order`. No card leaves its row.
+    fn assert_links_come_still(all: &Topology, here: &[usize], order: &[usize], size: Size) {
+        let with = |links: &[usize]| {
+            let mut topology = all.clone();
+            topology.links = links.iter().map(|link| all.links[*link]).collect();
+            topology
+        };
+        let mut here = here.to_vec();
+        let shown = Shown::new(with(&here), Mock::default());
+        let still = card_screen_rows(&shown, size);
+        for link in order {
+            if !here.contains(link) {
+                here.push(*link);
+                put(&shown, with(&here));
+                let now = card_screen_rows(&shown, size);
+                assert_eq!(now, still, "{size:?}, {here:?}");
+            }
+        }
+    }
+
+    /// The first screen has no link, or all links but one.
+    fn assert_no_first_link_moves_a_card(all: &Topology, width: i32) {
+        let listed: Vec<usize> = (0..all.links.len()).collect();
+        let shown = Shown::new(all.clone(), Mock::default());
+        let reserved = shown.scene((width, 500)).layout.reserved;
+        let taken = 500 - window((width, 500), None).1;
+        for free in [-1, 4] {
+            let size = (width, reserved + taken + free);
+            for order in link_orders(listed.len()) {
+                assert_links_come_still(all, &[], &order, size);
+            }
+            for lost in &listed {
+                let mut here = listed.clone();
+                here.retain(|link| link != lost);
+                assert_links_come_still(all, &here, &listed, size);
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_that_comes_for_the_first_time_moves_no_card() {
+        let gossips = (1..=9).flat_map(|peers| with_observers(mock::at(50, peers)));
+        for all in gossips {
+            for width in [80, 160] {
+                assert_no_first_link_moves_a_card(&all, width);
+            }
+        }
+    }
+
     /// `cargo test -p agent-gossip-dash print -- --ignored --nocapture`
     #[test]
     #[ignore = "prints the screens for a person to look at"]
