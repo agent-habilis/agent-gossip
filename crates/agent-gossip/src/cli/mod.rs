@@ -20,6 +20,7 @@ mod base_check;
 pub(crate) mod bell;
 mod create;
 pub(crate) mod daemon_ownership;
+mod dashboard_cmd;
 mod detach;
 mod discover;
 mod dispatch;

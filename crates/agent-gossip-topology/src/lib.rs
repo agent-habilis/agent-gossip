@@ -1,4 +1,4 @@
-//! The full-screen view of `agent-gossip topology`.
+//! The full-screen view of `agent-gossip dashboard`.
 #![feature(coroutines)]
 
 mod graph;

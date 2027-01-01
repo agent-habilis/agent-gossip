@@ -2116,7 +2116,7 @@ mod tests {
         screen[screen.len() - 1].trim().to_owned()
     }
 
-    /// A screen with 1 gossip, as `agent-gossip topology` has it: the mock has more.
+    /// A screen with 1 gossip, as `agent-gossip dashboard` has it: the mock has more.
     fn one_gossip(step: i32, peers: usize) -> Shown {
         Shown::new(mock::at(step, peers), Fed::default())
     }

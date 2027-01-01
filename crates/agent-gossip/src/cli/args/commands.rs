@@ -4,6 +4,7 @@ use super::a2a_action::A2aAction;
 use super::ack_opts::AckOpts;
 use super::bell_check_opts::BellCheckOpts;
 use super::create_opts::CreateOpts;
+use super::dashboard_opts::DashboardOpts;
 use super::discover_opts::DiscoverOpts;
 use super::doctor_opts::DoctorOpts;
 use super::invite_opts::InviteOpts;
@@ -168,11 +169,17 @@ pub(crate) enum Commands {
         action: MetaAction,
     },
 
-    /// Show the peers and their direct connections, full screen.
+    /// Show the peers, their links and their tasks, full screen.
     ///
-    /// The view shows live data of the gossip, which it joins as an observer
-    /// that writes nothing. With `--gossip` and `--nickname` it prints the multihop routing topology from a running
-    /// daemon's point of view instead: it emits the metric-weighted gossip graph the daemon has assembled from
+    /// The view shows live data of a gossip, which it joins as an observer that writes nothing.
+    Dashboard {
+        #[command(flatten)]
+        options: DashboardOpts,
+    },
+
+    /// Print the multihop routing topology from a running daemon's point of view.
+    ///
+    /// Emits the metric-weighted gossip graph the daemon has assembled from
     /// gossiped link-state, as JSON (`{self_id, edges:[{from,to,metric}]}`).
     Topology {
         #[command(flatten)]
