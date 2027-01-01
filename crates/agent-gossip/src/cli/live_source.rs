@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_gossip_topology::pane::Pane;
-use agent_gossip_topology::source::Source;
-use agent_gossip_topology::topology::Topology;
+use agent_gossip_dash::pane::Pane;
+use agent_gossip_dash::source::Source;
+use agent_gossip_dash::topology::Topology;
 use anyhow::{Context as _, Result};
 use chrono::Local;
 use habilis_network::protocol::{AuthorKey, MeshId, Nickname};

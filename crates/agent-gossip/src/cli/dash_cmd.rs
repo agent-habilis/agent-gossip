@@ -1,5 +1,5 @@
-use agent_gossip_topology::mock::Mock;
-use agent_gossip_topology::screen;
+use agent_gossip_dash::mock::Mock;
+use agent_gossip_dash::screen;
 use anyhow::Result;
 
 use super::args::DashOpts;

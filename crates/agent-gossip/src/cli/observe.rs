@@ -1,6 +1,6 @@
 use std::process::Stdio;
 
-use agent_gossip_topology::screen;
+use agent_gossip_dash::screen;
 use anyhow::{Context as _, Result, bail};
 use habilis_network::protocol::{JoinTarget, MeshId, Nickname};
 use serde_json::Value;

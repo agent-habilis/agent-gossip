@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use agent_gossip_topology::topology::{Computer, Place};
+use agent_gossip_dash::topology::{Computer, Place};
 use habilis_network::embed::EventLoopState;
 use habilis_network::ops::SendVerdict;
 use habilis_network::ops::blob::{BlobServer, ContentId};

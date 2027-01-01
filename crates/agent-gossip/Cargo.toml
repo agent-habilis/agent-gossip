@@ -52,7 +52,7 @@ vergen-gitcl = { version = "9", features = ["build"] }
 
 [dependencies]
 habilis-network = { workspace = true, features = ["blob"] }
-agent-gossip-topology = { path = "../agent-gossip-topology" }
+agent-gossip-dash = { path = "../agent-gossip-dash" }
 tokio.workspace = true
 futures-util.workspace = true
 clap = { version = "4", features = ["derive"] }

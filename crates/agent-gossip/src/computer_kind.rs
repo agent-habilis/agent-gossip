@@ -3,7 +3,7 @@ use std::process::Stdio;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use std::time::Duration;
 
-use agent_gossip_topology::topology::Computer;
+use agent_gossip_dash::topology::Computer;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use tokio::io::AsyncReadExt;
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -114,7 +114,7 @@ mod tests {
     #[cfg(unix)]
     use std::time::{Duration, Instant};
 
-    use agent_gossip_topology::topology::Computer;
+    use agent_gossip_dash::topology::Computer;
     #[cfg(unix)]
     use rustix::process::{Pid, test_kill_process};
 

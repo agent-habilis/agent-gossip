@@ -1,4 +1,4 @@
-use agent_gossip_topology::topology::Place;
+use agent_gossip_dash::topology::Place;
 use habilis_network::protocol::{LockedMesh, LookupOpts, MeshId, RelayChoice};
 
 /// The place of this word, as a daemon or a peer writes it.
@@ -27,7 +27,7 @@ pub(crate) fn visibility(lookups: &LookupOpts) -> Place {
 
 #[cfg(test)]
 mod tests {
-    use agent_gossip_topology::topology::Place;
+    use agent_gossip_dash::topology::Place;
     use habilis_network::protocol::{LookupOpts, MeshId, RelayChoice};
 
     use super::{of_id, visibility};

@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
-use agent_gossip_topology::topology::{Computer, Place};
+use agent_gossip_dash::topology::{Computer, Place};
 use habilis_network::embed::{EventLoopState, PathLabel, PeerLinkPath};
 use habilis_network::protocol::{AuthorKey, MeshId};
 use serde::de::DeserializeOwned;
@@ -345,7 +345,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use agent_gossip_topology::topology::{Computer, Place};
+    use agent_gossip_dash::topology::{Computer, Place};
     use habilis_network::protocol::{
         AuthorKey, Identity, Mesh, MeshConfig, MeshId, MeshName, Nickname, Password, Seed,
     };

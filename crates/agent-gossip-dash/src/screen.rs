@@ -32,7 +32,7 @@ const SCROLL: i32 = 3;
 /// Shows `first`, and then what `source` hands out, until the user quits.
 ///
 /// ```no_run
-/// use agent_gossip_topology::{mock::Mock, screen};
+/// use agent_gossip_dash::{mock::Mock, screen};
 ///
 /// let mock = Mock::default();
 /// screen::show(mock.topology(), mock)?;
@@ -656,7 +656,7 @@ mod tests {
         render_frame(&mut app, &mut LayoutState::new(), None, size).1
     }
 
-    /// `cargo test -p agent-gossip-topology print -- --ignored --nocapture`
+    /// `cargo test -p agent-gossip-dash print -- --ignored --nocapture`
     #[test]
     #[ignore = "prints the screens for a person to look at"]
     fn print_the_screens() {
