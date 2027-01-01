@@ -155,10 +155,10 @@ impl Shown {
         Scene::new(topology, view, size, &mut self.placement.borrow_mut())
     }
 
-    /// The first row that the window shows, and the rows that do not fit.
+    /// The rows that the user has scrolled, and the rows that the user can scroll.
     fn view(&self, size: Size) -> (i32, i32) {
         let scene = self.scene(size);
-        (scene.offset.max(0), scene.hidden.max(0))
+        (scene.scrolled, scene.travel)
     }
 
     /// Selects a peer, and scrolls until its card is in the window.
@@ -168,9 +168,10 @@ impl Shown {
         let Some(card) = scene.layout.cards.iter().find(|card| card.peer == peer) else {
             return;
         };
-        let last = card.top + card.height - window(size, scene.full).1;
-        let top = scene.offset.max(last).min(card.top);
-        self.top.set(top.clamp(0, scene.hidden.max(0)));
+        let rest = scene.offset - scene.scrolled;
+        let last = card.top + card.height - window(size, scene.full).1 - rest;
+        let top = scene.scrolled.max(last).min(card.top - rest);
+        self.top.set(top.clamp(0, scene.travel));
     }
 
     /// Goes to the next card on the screen, or to the one before it.
@@ -241,8 +242,8 @@ impl Shown {
             self.skipped.set((skipped + rows).clamp(0, hidden));
             return;
         }
-        let (top, hidden) = self.view(size);
-        self.top.set((top + rows).clamp(0, hidden));
+        let (top, travel) = self.view(size);
+        self.top.set((top + rows).clamp(0, travel));
     }
 
     /// The row under the pointer at the press stays under it. A finger moves by a cell when it
@@ -373,11 +374,13 @@ struct Scene {
     /// Whether the source has another gossip.
     switches: bool,
     notice: Option<&'static str>,
-    /// The rows of the graph that do not fit. It is negative if the window has free rows.
-    hidden: i32,
-    /// The row of the graph that is the first in the window. A graph that is lower than the window
-    /// is in the middle of it, and then this is negative.
+    /// The row of the graph that is the first in the window. It is negative where the window has
+    /// free rows over the graph.
     offset: i32,
+    /// The rows that the user has scrolled, from where the graph is with no scroll.
+    scrolled: i32,
+    /// The rows that the user can scroll.
+    travel: i32,
 }
 
 impl Scene {
@@ -421,23 +424,22 @@ impl Scene {
             let mut peers = topology.peers.iter();
             peers.position(|peer| peer.key == key)
         });
-        let hidden = graph::rows(&topology, &layout, selected) - height;
-        // The names come and go with the selection, and move no card in a window that holds all.
-        let unnamed = graph::rows(&topology, &layout, None) - height;
+        // A graph that fits is in the middle. Only the nodes and the size decide this, and what is
+        // drawn only says how far a scroll goes.
+        let rest = ((layout.reserved - height) / 2).min(0);
+        let travel = (graph::rows(&topology, &layout, selected) - height - rest).max(0);
+        let scrolled = view.top.clamp(0, travel);
         Self {
             switches: view.switches,
             notice: view.notice,
-            offset: if hidden < 0 {
-                (unnamed / 2).max(hidden)
-            } else {
-                view.top.clamp(0, hidden)
-            },
+            offset: rest + scrolled,
+            scrolled,
+            travel,
             selected,
             full: view.full,
             skipped: view.skipped,
             topology,
             layout,
-            hidden,
         }
     }
 
@@ -500,7 +502,7 @@ impl Scene {
             }
             Some(Kind::Log) => vec![log(topology, self.selected, self.full_room(size))],
         };
-        let hidden = self.hidden_entries(size).unwrap_or(self.hidden);
+        let hidden = self.hidden_entries(size).unwrap_or(self.travel);
         let is_full = self.full.is_some();
         let selected = match self.selected {
             None => Selected::Nothing,
@@ -687,6 +689,73 @@ mod tests {
                 let scene = shown.scene(size);
                 let lowest = lowest_row(&scene);
                 assert_eq!(scene.offset + height, lowest, "{peers} peers, {peer}");
+            }
+        }
+    }
+
+    /// The screen row of each card, by its peer.
+    fn card_screen_rows(shown: &Shown, size: Size) -> BTreeMap<usize, i32> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter();
+        cards
+            .map(|card| (card.peer, card.top - scene.offset))
+            .collect()
+    }
+
+    /// The gossip as it is, and with each change of its links.
+    fn link_changes(all: &Topology) -> Vec<Topology> {
+        let mut changes = vec![all.clone()];
+        for lost in 0..all.links.len() {
+            let mut one_less = all.clone();
+            one_less.links.remove(lost);
+            changes.push(one_less);
+        }
+        let mut none = all.clone();
+        none.links.clear();
+        changes.push(none);
+        changes.push(all.clone());
+        changes
+    }
+
+    /// With each change of the links, with no peer and with each one selected, every card is on
+    /// its row of `still`.
+    fn assert_cards_stay(shown: &Shown, size: Size, still: &BTreeMap<usize, i32>, all: &Topology) {
+        for (change, changed) in link_changes(all).into_iter().enumerate() {
+            put(shown, changed);
+            for selected in std::iter::once(None).chain((0..still.len()).map(Some)) {
+                shown.set_selected(selected);
+                assert_eq!(
+                    card_screen_rows(shown, size),
+                    *still,
+                    "{size:?}, change {change}, {selected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_link_and_no_selection_moves_a_card_on_the_screen() {
+        for (peers, width) in (1..=9).flat_map(|peers| [(peers, 80), (peers, 160)]) {
+            let shown = shown_at(50);
+            let all = mock::at(50, peers);
+            set_story(&shown, 50, peers);
+            let tall = (width, 500);
+            let reserved = shown.scene(tall).layout.reserved;
+            let taken = tall.1 - window(tall, None).1;
+            for free in [-3, -1, 0, 1, 2, 3, 5, 9] {
+                let size = (width, reserved + taken + free);
+                put(&shown, all.clone());
+                shown.set_selected(None);
+                let still = card_screen_rows(&shown, size);
+                assert_cards_stay(&shown, size, &still, &all);
+                // In a window that holds the graph, a scroll still reaches the end of a name.
+                put(&shown, all.clone());
+                shown.set_selected(peers.checked_sub(1));
+                shown.scroll(size, i32::MAX / 2);
+                let scene = shown.scene(size);
+                let end = scene.offset + window(size, None).1;
+                assert!(lowest_row(&scene) <= end, "{peers} peers, {size:?}");
+                shown.top.set(0);
             }
         }
     }

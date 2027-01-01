@@ -121,7 +121,12 @@ pub(crate) struct Layout {
     pub routes: Vec<Route>,
     /// The links with no free lane.
     pub undrawn: usize,
+    /// The row under the last card or line. Links move it, so it limits a scroll and places
+    /// nothing.
     pub height: i32,
+    /// The rows that are kept for the cards and their channels, with a line there or not. The
+    /// graph is centred by this, so that no card moves when a link does.
+    pub reserved: i32,
     width: i32,
 }
 
@@ -226,8 +231,8 @@ impl Layout {
         layout
     }
 
-    /// The rows that the cards and the lines take. The rows that a channel keeps for lines and
-    /// boxes that are not there are no part of the drawing, or a scroll would end on them.
+    /// The rows that a channel keeps for lines and boxes that are not there are no part of the
+    /// drawing, or a scroll would end on them.
     fn end_at_the_drawing(&mut self) {
         let cards = self.cards.iter().map(|card| card.top + card.height);
         let lines = self.routes.iter().flat_map(|route| &route.points);
@@ -1235,6 +1240,7 @@ fn lay_out(lines: &mut [Vec<Card>], ways: &[Way], kept: &[i32]) -> Layout {
         routes,
         undrawn: 0,
         height: 0,
+        reserved: row,
         width: 0,
     }
 }
