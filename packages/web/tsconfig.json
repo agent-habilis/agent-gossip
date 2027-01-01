@@ -41,13 +41,15 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  // webapp/ is visage JSX with its own tsconfig; pulling it into this React
-  // program would typecheck every element against React's JSX namespace.
+  // webapp/, landing/ and vendor/ are visage JSX, which the first 2 check with a
+  // tsconfig of their own; pulling them into this React program would typecheck
+  // every element against React's JSX namespace.
   "exclude": [
     "node_modules",
     ".next",
     "out",
     "webapp",
-    "landing"
+    "landing",
+    "vendor"
   ]
 }

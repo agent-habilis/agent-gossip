@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
 
 import '../../vendor/visage/system.css'
+import '../../vendor/visage/site-footer.css'
 import '../../styles/site.css'
 import './docs.css'
 

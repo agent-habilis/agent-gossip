@@ -1,8 +1,8 @@
 import { component } from 'visage-dom'
 
+import { SiteFooter } from '../vendor/visage/site-footer.tsx'
 import { Demo } from './components/demo.tsx'
 import { Features } from './components/features.tsx'
-import { Footer } from './components/footer.tsx'
 import { Hero } from './components/hero.tsx'
 import { Install } from './components/install.tsx'
 import { SiteBar } from './components/site-bar.tsx'
@@ -20,7 +20,7 @@ export const Page = component(function* Page() {
         <Demo />
         <Features />
       </main>
-      <Footer />
+      <SiteFooter site="agent-gossip" />
     </div>
   )
 })

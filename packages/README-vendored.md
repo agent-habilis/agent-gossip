@@ -50,6 +50,9 @@ Re-apply these when re-vendoring. Numbering follows agent-share's own
 6. `moonspace-dom/.../MiddleTruncate` — migrated to the `this`-based context.
 7. `moonspace-dom/.../Button` — boxed presentation, replacing upstream's
    `[ brackets ]` style.
+8. `visage-dom/src/tags/index.ts` — `svg` has a type for each SVG tag, as
+   upstream has now, so `svg.rect(...)` is never `undefined`. Only here, not in
+   agent-share: `web/vendor/visage/site-footer.tsx` needs it.
 
 Patch 3 is the load-bearing one: without it, every presentational helper in
 `../app/components/` has to be wrapped in `component()`.

@@ -6,6 +6,8 @@ and `out/404.html` into the static export; `bun run build` does it after
 `bun start` in `packages/`.
 
 - `page.tsx` and `components/`: visage-dom components, rendered to static HTML by `build.tsx`.
+- `build-footer.tsx`: writes the shared footer as HTML for the docs and the blog, which
+  are React. `bun run build` and `bun run dev:next` run it first.
 - `client.ts`: the whole script of the page (copy button, demo autoplay).
 - `not-found.tsx`: the 404 page.
 - `landing.css`: what only these two pages use. The shared identity is

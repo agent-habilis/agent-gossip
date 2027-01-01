@@ -241,6 +241,7 @@ in `web/`.
   is the webapp mount point, outside that group so the SPA gets the whole viewport
 - `web/landing/` — the landing and 404 pages, and the logo and image scripts
 - `web/styles/site.css` — the identity every page shares, over `web/vendor/visage/`
+- `web/vendor/visage/` — copies from visage, the footer of all our sites among them. See its `README.md`
 - `web/content/` — the docs as MDX
 - `web/public/` — the media, logo, icons, og image and favicon, served as-is. `public/app/`
   is the built webapp bundle, gitignored

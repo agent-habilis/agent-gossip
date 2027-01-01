@@ -1,6 +1,6 @@
 import { component } from 'visage-dom'
 
-import { Footer } from './components/footer.tsx'
+import { SiteFooter } from '../vendor/visage/site-footer.tsx'
 import { SiteBar } from './components/site-bar.tsx'
 import { DOCS, HOME } from './links.ts'
 
@@ -25,7 +25,7 @@ export const NotFound = component(function* NotFound() {
           </div>
         </section>
       </main>
-      <Footer />
+      <SiteFooter site="agent-gossip" />
     </div>
   )
 })

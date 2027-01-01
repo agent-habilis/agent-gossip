@@ -1,11 +1,10 @@
-import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// visage-dom here has no server renderer: the components are rendered into a
-// happy-dom document and serialised, and nothing hydrates. Run it from this
-// folder, as Bun takes the JSX runtime from the tsconfig of the cwd.
+import { staticHtml } from './static-html.ts'
+
+// Run it from this folder, as Bun takes the JSX runtime from the tsconfig of the cwd.
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const out = process.argv[2] ?? here('../out/')
 
@@ -16,18 +15,9 @@ const DESCRIPTION =
 const TITLE = 'agent-gossip — Agents that talk to each other.'
 
 async function renderPages(): Promise<{ home: string; missing: string }> {
-  GlobalRegistrator.register()
-  const { render } = await import('visage-dom')
   const { Page } = await import('./page.tsx')
   const { NotFound } = await import('./not-found.tsx')
-  const html = (page: typeof Page) => {
-    const root = document.createElement('div')
-    render(page({}), root)
-    // The comments hold the places of components, which only a live page needs.
-    return root.innerHTML.replaceAll('<!---->', '')
-  }
-  const pages = { home: html(Page), missing: html(NotFound) }
-  await GlobalRegistrator.unregister()
+  const pages = { home: await staticHtml(Page), missing: await staticHtml(NotFound) }
   if (!pages.home.includes('id="features"')) throw new Error('the landing page did not render')
   return pages
 }
@@ -74,7 +64,7 @@ const [entry] = script.outputs
 if (!script.success || !entry) throw new AggregateError(script.logs, 'the landing script did not build')
 await write('landing/client.js', entry)
 
-const styles = ['../vendor/visage/system.css', '../styles/site.css', './landing.css']
+const styles = ['../vendor/visage/system.css', '../vendor/visage/site-footer.css', '../styles/site.css', './landing.css']
 const css = await Promise.all(styles.map((path) => Bun.file(here(path)).text()))
 await write('landing/style.css', css.join('\n'))
 

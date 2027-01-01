@@ -1,0 +1,13 @@
+/* ---------- footer of a public site (SiteFooter in src/site-footer): start ----------
+   The logo and the name on the leading side, the other projects as small buttons on the trailing one, with no box.
+   It sets its own padding and text size, so that it is the same in the layout of every site */
+.site-footer { --pad: 28px; --size-body: var(--size-lead); margin-top: var(--space-6); gap: var(--space-4); padding-inline: var(--space-2); background: transparent; border-radius: 0; }
+@media (max-width: 639px) { .site-footer { --pad: 20px; } }
+.foot-links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.habilis-link { color: inherit; text-decoration: none; border-radius: var(--radius-sm); }
+.habilis-link :is(.strong, .label) { font-size: var(--size-body); }
+.habilis-link .strong { font-family: var(--font-rounded); }
+.habilis-link:hover .strong { text-decoration: underline; text-underline-offset: 0.18em; }
+/* as tall as the 2 lines beside it, with the gap between them, and square */
+.habilis-logo { display: block; flex: none; font-size: var(--size-body); width: calc(2lh + 2px); height: calc(2lh + 2px); }
+/* ---------- footer of a public site: end ---------- */

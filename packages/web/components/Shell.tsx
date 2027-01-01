@@ -1,6 +1,9 @@
-// The bar and the footer of the docs and the blog: the same markup and classes
-// as landing/components/{site-bar,footer}.tsx, which are visage-dom.
-import { DOCS, EXTERNAL, HOME, SIBLINGS } from '@/landing/links'
+// The bar and the footer of the docs and the blog. The bar has the same markup
+// and classes as landing/components/site-bar.tsx, which is visage-dom.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { DOCS, HOME } from '@/landing/links'
 import { Search } from './Search'
 import { SideList } from './SideList'
 import { SiteMenu } from './SiteMenu'
@@ -41,23 +44,9 @@ export function SideNav({ title, items, search }: { title: string; items: SideNa
   )
 }
 
+const FOOTER = readFileSync(join(process.cwd(), '.generated/footer.html'), 'utf8')
+
+/** The footer of visage, drawn by landing/build-footer.tsx. The box that React needs around it takes no part in the layout. */
 export function SiteFooter() {
-  return (
-    <footer className="card row row--wrap row--between site-footer">
-      <a className="row habilis-link" href="https://agent-habilis.com" {...EXTERNAL}>
-        <img className="habilis-logo" src="/logo/agent-habilis.svg" alt="" />
-        <span className="stack stack--tight">
-          <span className="strong">agent-habilis</span>
-          <span className="label quiet">primitives for agents</span>
-        </span>
-      </a>
-      <nav className="foot-links" aria-label="agent-habilis">
-        {SIBLINGS.map(([name, href]) => (
-          <a className="btn btn--sm" key={href} href={href} {...EXTERNAL}>
-            {name}
-          </a>
-        ))}
-      </nav>
-    </footer>
-  )
+  return <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: FOOTER }} />
 }
