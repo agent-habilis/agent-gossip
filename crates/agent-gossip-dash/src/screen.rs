@@ -22,7 +22,7 @@ use crate::panels::{
 };
 use crate::source::Source;
 use crate::topology::{Peer, Topology};
-use crate::widgets::{BOX_ROWS, HALVES, flexible, half, panel, row};
+use crate::widgets::{HALVES, flexible, half, panel, row};
 
 /// The time between two ticks, as in the agent-gossip plugins.
 const TICK: Duration = Duration::from_millis(130);
@@ -61,6 +61,8 @@ struct Press {
     /// The rows scrolled, plus the screen row of the press. Less the row of the mouse later, it
     /// is the new scroll.
     row: i32,
+    /// The rows that the user could scroll at the press.
+    travel: i32,
 }
 
 /// What may move a card.
@@ -290,10 +292,11 @@ impl Shown {
     /// taps, so this much is still a click, on the cell of the press.
     fn drag(&self, size: Size, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            let row = self.view(size).0 + i32::from(mouse.row);
+            let (scrolled, travel) = self.view(size);
+            let row = scrolled + i32::from(mouse.row);
             // A phone has no key: a tap takes the notice away too.
             self.notice.set(None);
-            self.held.set(Some(Press { mouse, row }));
+            self.held.set(Some(Press { mouse, row, travel }));
             self.dragged.set(false);
         } else if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             let Some(press) = self.held.peek() else {
@@ -306,9 +309,8 @@ impl Shown {
             }
             let is_graph = self.full.peek().is_none_or(|kind| kind == Kind::Topology);
             if self.dragged.peek() && is_graph {
-                let travel = self.view(size).1;
                 let top = press.row - i32::from(mouse.row);
-                self.top.set(top.clamp(0, travel));
+                self.top.set(top.clamp(0, press.travel));
             }
         } else if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             let press = self.held.peek();
@@ -478,8 +480,8 @@ impl Scene {
         let rest = ((layout.reserved - height) / 2).min(0);
         let names = graph::names(&topology, &layout, selected);
         let travel = (graph::rows(&topology, &layout, &names) - height - rest).max(0);
-        // A name box under the last line, and the note under it, go this far past the channels.
-        let most = (layout.reserved + BOX_ROWS - 1 - height - rest).max(0);
+        // The hint, or the note on the links not drawn, can go 1 row past the channels.
+        let most = (layout.reserved + 1 - height - rest).max(0);
         let scrolled = view.top.clamp(0, most);
         Self {
             switches: view.switches,
