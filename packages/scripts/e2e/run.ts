@@ -161,7 +161,7 @@ async function docsSearch(tab: Browser): Promise<void> {
   await test('a search says its count once it has run, and no count before', async () => {
     await open()
     await tab.evaluate(`(() => {
-      const status = document.querySelector('.docs-search [role=status]')
+      const status = document.querySelector('.docs-side [role=status]')
       window.__said = []
       new MutationObserver(() => window.__said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true })
     })()`)
@@ -181,6 +181,21 @@ async function frontDoor(tab: Browser): Promise<void> {
     await tab.see('[data-action=join]')
     await Bun.sleep(1_000)
     equal(tab.errors.join('\n'), '', 'console errors')
+  })
+
+  await test('the front door can be scrolled on a short screen', async () => {
+    await tab.resize(568, 320)
+    // A script can scroll the clipped surface around the form, and a person cannot: so that one has to stay at 0.
+    const reached = (selector: string): string => `(() => {
+      const element = document.querySelector('${selector}')
+      element.scrollIntoView({ block: 'center' })
+      const { left, top, width, height } = element.getBoundingClientRect()
+      return document.querySelector('.app-surface').scrollTop === 0 && element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    })()`
+    for (const selector of ['[data-action=join]', '.app-title', '[data-action=create]']) {
+      assert(await tab.evaluate(reached(selector)), `${selector} is out of reach`)
+    }
+    await tab.resize(1280, 800)
   })
 
   await test('a bad id is refused without navigating', async () => {
