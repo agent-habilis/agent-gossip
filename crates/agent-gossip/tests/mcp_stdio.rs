@@ -2738,7 +2738,7 @@ fn assert_opens_the_view(command: &str, gossip: &str) {
     );
     assert_eq!(
         words[words.len() - 2..],
-        ["dashboard", gossip],
+        ["dash", gossip],
         "it has nothing beside the id: {command}"
     );
 }

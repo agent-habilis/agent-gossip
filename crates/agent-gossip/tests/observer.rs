@@ -326,7 +326,7 @@ fn a_screen_with_its_base_from_the_flag_alone_reaches_its_own_daemon() {
     let mut screen = Command::new(bin());
     screen.env_remove("AGENT_GOSSIP_RUNTIME_DIR");
     screen.arg("--runtime-base").arg(runtime_base());
-    screen.args(["dashboard", &mesh]).stdin(Stdio::null());
+    screen.args(["dash", &mesh]).stdin(Stdio::null());
     let output = screen.output().expect("the command failed to spawn");
 
     let said = String::from_utf8_lossy(&output.stderr);
@@ -346,16 +346,13 @@ fn the_screen_of_a_machine_with_no_gossip_says_how_to_give_one() {
     let empty = std::env::temp_dir().join(format!("observer-none-{}", std::process::id()));
     let output = test_cmd()
         .env("AGENT_GOSSIP_RUNTIME_DIR", &empty)
-        .arg("dashboard")
+        .arg("dash")
         .output()
         .expect("the command failed to spawn");
     let _ = std::fs::remove_dir_all(&empty);
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "there is nothing to show: {said}");
-    assert!(
-        said.contains("agent-gossip dashboard <gossip id"),
-        "got: {said}"
-    );
+    assert!(said.contains("agent-gossip dash <gossip id"), "got: {said}");
 }
 
 /// The key of each member, by nickname, as `observer` reads them.
@@ -475,7 +472,7 @@ fn a_screen_refused_for_its_password_says_why_and_no_more() {
     let (alice, mesh) = Node::create_args("observed-refusal", &["--password=pw"], &[]);
     assert!(alice.wait_ready(&mesh), "alice serves");
     let mut command = Command::new(bin());
-    command.args(["dashboard", &mesh, "--password-stdin"]);
+    command.args(["dash", &mesh, "--password-stdin"]);
     command.stdin(Stdio::piped());
     // With a backtrace on, as in CI, the error has its stack after the message.
     command

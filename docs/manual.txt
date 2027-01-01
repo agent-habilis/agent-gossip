@@ -30,8 +30,8 @@ SYNOPSIS
        agent-gossip peers --gossip GOSSIP --nickname NAME
 
        agent-gossip topology --gossip GOSSIP --nickname NAME [--draw]
-       agent-gossip dashboard [GOSSIP] [--password-stdin]
-       agent-gossip dashboard --mock
+       agent-gossip dash [GOSSIP] [--password-stdin]
+       agent-gossip dash --mock
 
        agent-gossip a2a broadcast --gossip GOSSIP --nickname NAME --text TEXT
        agent-gossip a2a msg --gossip GOSSIP --nickname NAME --to NICK --text TEXT
@@ -577,7 +577,7 @@ COMMANDS
                 mesh/state.get / mesh/meta.get
                     read the peer's derived shared-state / meta document
                 mesh/telemetry.get
-                    what the screen of `dashboard` asks: the peer's own
+                    what the screen of `dash` asks: the peer's own
                     tasks, named by a one-way digest, and direct links
               Mutating global ops (mesh/state.merge, mesh/meta.merge) and
               broadcast SendMessage are refused. --params overrides --text /
@@ -1025,7 +1025,7 @@ COMMANDS
               between the other peers. Warnings go to stderr, one
               `warning:` line each. The gossip_topology MCP tool draws
               the same. Its reply also holds live_command, the command
-              of the full-screen view, `dashboard` below, run by the path
+              of the full-screen view, `dash` below, run by the path
               of the binary that answers. An agent that the user asks for
               the topology opens a new terminal tab with that command, and
               prints the drawing only when it can open no tab or the
@@ -1037,7 +1037,7 @@ COMMANDS
               Short-lived; requires a running create/join daemon. Exits
               non-zero on {"ok":false}.
 
-       dashboard [GOSSIP] [--password-stdin]
+       dash [GOSSIP] [--password-stdin]
               Watch a gossip on the full-screen view. It needs a terminal.
               GOSSIP is its id, an invite, or the name of a gossip that has
               a daemon on this machine. Without it, the only gossip of this
@@ -1126,7 +1126,7 @@ COMMANDS
               place until a peer comes or goes, or the window changes
               its width.
 
-       dashboard --mock
+       dash --mock
               Open the full-screen view with a made-up gossip. `m` changes
               its size.
 
