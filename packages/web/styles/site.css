@@ -44,10 +44,11 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
 /* The name and the 2 links take 356px with the normal gaps, and 320px with these. */
 @media (max-width: 355px) { .sitebar-box { gap: 2px; } .sitebar-box > .pill { padding-inline: 6px; } }
 
-/* `.btn:hover` of visage is more specific than `.btn--primary`, so a yellow button
-   turned gray under its dark word. This can go once the vendored copy has the fix,
-   for `.btn:active` too. */
+/* `.btn:hover` and `.btn:active` of visage are more specific than `.btn--primary`, so
+   a yellow button turned gray under its dark word. This can go once the vendored copy
+   has the fix for both. */
 @media (hover: hover) { .btn--primary:hover { background-color: var(--accent); } }
+.btn--primary:active { background-color: var(--accent); }
 
 /* ---- the menu of the docs, which is all that their bar has on a narrow screen ---- */
 .site-menu { display: none; position: relative; }
