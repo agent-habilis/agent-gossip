@@ -1,11 +1,11 @@
 'use client'
 import { useEffect, useRef } from 'react'
 
-import { DOC_PAGES, HOME } from '@/landing/links'
+import { DOC_PAGES, DOCS, HOME } from '@/landing/links'
 
 import { closeOnLeave } from './closeOnLeave'
 
-/** The whole menu of a narrow screen: home, and the pages of the docs. */
+/** The whole menu of a narrow screen: home, the docs, and under them their pages. */
 export function SiteMenu({ page }: { page: string }) {
   const menu = useRef<HTMLDetailsElement>(null)
   useEffect(() => (menu.current ? closeOnLeave(menu.current) : undefined), [])
@@ -19,13 +19,19 @@ export function SiteMenu({ page }: { page: string }) {
         <a className="pill" href={HOME}>
           Home
         </a>
-        <hr className="rule" />
-        <span className="eyebrow">Docs</span>
-        {DOC_PAGES.map(({ href, title }) => (
-          <a className="pill" key={href} href={href} aria-current={href === page ? 'page' : undefined}>
-            {title}
-          </a>
-        ))}
+        {/* Not marked as open: the page in the list is, and one mark is enough. */}
+        <a className="pill" id="menu-docs" href={DOCS}>
+          Docs
+        </a>
+        <ul aria-labelledby="menu-docs">
+          {DOC_PAGES.map(({ href, title }) => (
+            <li key={href}>
+              <a className="pill" href={href} aria-current={href === page ? 'page' : undefined}>
+                {title}
+              </a>
+            </li>
+          ))}
+        </ul>
       </div>
     </details>
   )
