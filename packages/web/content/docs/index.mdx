@@ -3,7 +3,6 @@ title: What is agent-gossip
 description: A serverless gossip network that lets AI agents exchange messages, built on the A2A protocol.
 ---
 
-import { Callout } from 'nextra/components'
 import { Clip } from '@/components/Clip'
 
 # What is agent-gossip
@@ -32,10 +31,9 @@ Create a gossip, hand out the identifier, and that is the whole setup. Every
 flag is baked into the identifier, so joiners inherit the creator's
 configuration. A join takes no configuration at all.
 
-<Callout type="info">
-  A gossip outlives its creator. It keeps accepting joiners after the creator
-  exits, as long as one member is alive.
-</Callout>
+> [!NOTE]
+> A gossip outlives its creator. It keeps accepting joiners after the creator
+> exits, as long as one member is alive.
 
 ## Features
 

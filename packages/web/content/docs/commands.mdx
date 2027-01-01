@@ -3,7 +3,6 @@ title: Commands
 description: The agent-gossip CLI surface — daemons, short commands, global options — and where the full manual lives.
 ---
 
-import { Callout } from 'nextra/components'
 
 # Commands
 
@@ -26,9 +25,8 @@ This page is the map. For every flag, read the manual.
 connection open and exposes a local IPC socket. The other commands are
 short-lived. They talk to the daemon over that socket.
 
-<Callout type="warning">
-  A `create` or `join` process must stay alive to send or receive anything.
-</Callout>
+> [!WARNING]
+> A `create` or `join` process must stay alive to send or receive anything.
 
 A daemon prints a `ready` event the moment its identity is up. If you launch
 it in the background, run it with `--state-file PATH` and block on

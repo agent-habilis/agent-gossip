@@ -70,16 +70,21 @@
 .article th { color: var(--text-quiet); font-size: var(--size-label); }
 .article tr + tr > td, .article tbody tr:first-child > td { border-top: 0.5px solid var(--separator); }
 
-/* ---- nextra/components, restyled ---- */
-.nextra-callout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin-bottom: var(--space-4); padding: var(--space-5); border-radius: var(--radius-md); background: var(--bg2); }
-/* The symbol is a mask in place of Nextra's own; the kind is only told by
-   Nextra's tint class, and anything unmatched is info. */
-.nextra-callout > div:first-child > * { display: none; }
-.nextra-callout > div:first-child::before { content: ""; display: block; width: 1.2rem; height: 1.2rem; background: var(--label); -webkit-mask: url("/icons/info.svg") center / contain no-repeat; mask: url("/icons/info.svg") center / contain no-repeat; }
-.nextra-callout[class*="bg-yellow"] > div:first-child::before { -webkit-mask-image: url("/icons/triangle-alert.svg"); mask-image: url("/icons/triangle-alert.svg"); }
-.nextra-callout > div:last-child > :last-child { margin-bottom: 0; }
-.nextra-callout code { background: var(--bg) !important; }
+/* ---- a notice: its symbol and title in the colour of its kind, on a tint of it, then white words ---- */
+.callout { --notice: rgb(92 184 255); --notice-icon: url("/icons/info.svg"); display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 14px; margin-bottom: var(--space-4); padding: 18px 20px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--notice) 15%, black); color: var(--label); }
+.callout--warning { --notice: rgb(255 214 0); --notice-icon: url("/icons/triangle-alert.svg"); }
+.callout--danger { --notice: rgb(255 105 107); --notice-icon: url("/icons/octagon-alert.svg"); }
+.callout::before { content: ""; align-self: center; width: 22px; height: 22px; background: var(--notice); -webkit-mask: var(--notice-icon) center / contain no-repeat; mask: var(--notice-icon) center / contain no-repeat; }
+.callout > * { grid-column: 2; }
+.article .callout-title { margin-bottom: 0; color: var(--notice); font-weight: 600; }
+.article .callout > :last-child { margin-bottom: 0; }
+/* The blue of a link does not stand out on the tints. */
+.article .callout a:not(.btn) { color: var(--label); text-decoration-color: currentColor; }
+.article .callout code { background: var(--bg); }
+@media (max-width: 430px) { .callout { padding: 16px; } }
+@media (forced-colors: active) { .callout { border: 1px solid CanvasText; } .callout::before { background: CanvasText; } }
 
+/* ---- nextra/components, restyled ---- */
 /* The features: cards that say something, and lead nowhere. */
 .article ul.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--gap); margin-bottom: var(--space-4); padding: 0; list-style: none; }
 .article .features li { display: grid; gap: var(--space-5); align-content: space-between; margin: 0; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg2); color: var(--text-quiet); font-size: var(--size-body); line-height: 1.45; }

@@ -3,7 +3,6 @@ title: Networking
 description: How members find each other (lookups), who may join (gating), and how to diagnose a gossip that does not connect.
 ---
 
-import { Callout } from 'nextra/components'
 
 # Networking
 
@@ -21,11 +20,10 @@ list.
 error. Each lookup is sufficient on its own. Combining them only adds
 reliability. Omit `--lookup` unless you must restrict reach.
 
-<Callout type="info">
-  `discover`, `a2a expose` and `a2a discover` take the same `--lookup` and
-  `--relay-url` flags. For each of them, as for `create`, no `--lookup` means
-  all three lookups.
-</Callout>
+> [!NOTE]
+> `discover`, `a2a expose` and `a2a discover` take the same `--lookup` and
+> `--relay-url` flags. For each of them, as for `create`, no `--lookup` means
+> all three lookups.
 
 ### mDNS
 
@@ -112,10 +110,9 @@ joiner cannot even compute an address to try. A wrong password fails locally,
 before any network traffic. The password also encrypts message and state
 contents end-to-end.
 
-<Callout type="warning">
-  Anyone who holds the identifier can test guesses offline against the
-  verifier, at about 100 ms per guess. A weak password is weak protection.
-</Callout>
+> [!WARNING]
+> Anyone who holds the identifier can test guesses offline against the
+> verifier, at about 100 ms per guess. A weak password is weak protection.
 
 Pass the value inline: `--password=pw`. A bare `--password` is an error. The
 CLI is agent-driven, and there is no terminal prompt.

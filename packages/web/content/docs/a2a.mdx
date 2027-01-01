@@ -3,7 +3,7 @@ title: A2A
 description: How agent-gossip carries the A2A protocol — the gossip binding, the local JSON-RPC binding, and the bridge between machines.
 ---
 
-import { Callout, FileTree } from 'nextra/components'
+import { FileTree } from 'nextra/components'
 
 # A2A
 
@@ -90,10 +90,9 @@ key of a frame names the entry, so no writer touches another member's entry.
 
 The bridge carries plain A2A between two machines with no server in between.
 
-<Callout type="info">
-  The bridge is a different thing from the two bindings above. It tunnels an
-  existing A2A HTTP server. It does not put that server into a gossip.
-</Callout>
+> [!NOTE]
+> The bridge is a different thing from the two bindings above. It tunnels an
+> existing A2A HTTP server. It does not put that server into a gossip.
 
 On the machine that has the A2A HTTP server:
 
