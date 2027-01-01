@@ -131,7 +131,7 @@ async fn serve(
     };
     let out = Output::new(OutputMode::Json, shared.filter_self);
     let role = shared.role;
-    // Read early, so that the state file has it: it is written when the setup ends.
+    // Read early: the telemetry report and the screen tell it once the system has answered.
     let computer = computer_kind();
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s

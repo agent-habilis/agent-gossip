@@ -152,8 +152,8 @@ pub(crate) struct LiveTopology {
     members: Vec<Member>,
     log: VecDeque<Line>,
     tasks_seen: HashMap<LiveTask, Seen>,
-    /// The task lines of this round per member that they name. It is cleared each round, so the
-    /// roster bounds it.
+    /// The task and path lines of this round per member that they name. It is cleared each round,
+    /// so the roster bounds it.
     lines_of: HashMap<String, usize>,
     /// The path of each link of the last round, and who told it. A link is between two members,
     /// so `MEMBERS` bounds it.
@@ -173,6 +173,7 @@ impl LiveTopology {
     }
 
     pub(crate) fn snapshot(&mut self, replies: &Replies, moment: &Moment) -> Snapshot {
+        self.lines_of.clear();
         self.follow(rows(&replies.peers), moment);
         let peers = self.peers(replies);
         let tasks = self.tasks(replies, moment);
@@ -363,7 +364,6 @@ impl LiveTopology {
     /// The tasks between members: the screen's own node has no agent, so it is a party to none.
     fn tasks(&mut self, replies: &Replies, moment: &Moment) -> Vec<Task> {
         let mut rows = Vec::new();
-        self.lines_of.clear();
         for (key, told) in live_task::merged(&replies.telemetry) {
             let claim = told.claim;
             if !claim.is_ended() && self.has_seen_end(&key, moment) {
@@ -424,17 +424,16 @@ impl LiveTopology {
     fn log_task(&mut self, key: &LiveTask, task: &Told<'_>, moment: &Moment) -> i64 {
         let (started, line) = self.follow_task(key, task, moment);
         if let Some(line) = line
-            && self.has_room(key)
+            && self.has_room([&key.sender, &key.worker])
         {
             self.note(line);
         }
         started
     }
 
-    /// Count a task line against its 2 parties, and say whether both have room for it. Who told
-    /// it says nothing: 2 members can tell the same invented tasks of each other.
-    fn has_room(&mut self, key: &LiveTask) -> bool {
-        let parties = [&key.sender, &key.worker];
+    /// Count a line against the 2 members that it names, and say whether both have room for it.
+    /// Who told it says nothing: 2 members can tell the same invented tasks of each other.
+    fn has_room(&mut self, parties: [&String; 2]) -> bool {
         let lines = |of: &String| self.lines_of.get(of).copied().unwrap_or_default();
         if parties.iter().any(|of| lines(of) >= TELLER_LINES) {
             return false;
@@ -585,7 +584,7 @@ impl LiveTopology {
         let index_of_endpoint: HashMap<&str, usize> = endpoints
             .filter_map(|entry| self.endpoint_index(entry))
             .collect();
-        let through_others = self.through_others(topology);
+        let undrawn = self.undrawn(topology);
         let (claims, places) = self.link_claims(replies);
         let graph: HashSet<(usize, usize)> = items(&topology["topology"]["edges"])
             .iter()
@@ -603,7 +602,9 @@ impl LiveTopology {
                 continue;
             };
             let before = self.paths_seen.get(ends);
-            if before.is_some_and(|(told_by, seen, _)| told_by == teller && *seen != path) {
+            let has_moved =
+                before.is_some_and(|(told_by, seen, _)| told_by == teller && *seen != path);
+            if has_moved && self.has_room([&ends.0, &ends.1]) {
                 changes.push(Line {
                     clock: moment.clock.clone(),
                     kind: EventKind::Link,
@@ -631,7 +632,7 @@ impl LiveTopology {
             };
             let indices = (one.min(two), one.max(two));
             // The viewer is the peer 0, and it reads its own links itself.
-            let is_direct = !(indices.0 == 0 && through_others.contains(&indices.1))
+            let is_direct = !(indices.0 == 0 && undrawn.contains(&indices.1))
                 && [one, two].iter().all(|end| !self.is_quiet_at(*end));
             // An end that did not answer may hold the connection still.
             let is_silent = [&ends.0, &ends.1]
@@ -661,13 +662,16 @@ impl LiveTopology {
         member.is_some_and(|member| member.quiet)
     }
 
-    /// The peers that the viewer reaches through others only, by their place on the screen.
-    fn through_others(&self, topology: &Value) -> HashSet<usize> {
+    /// The peers, by their place on the screen, whose connection to the viewer gives no line, so
+    /// that the line of an earlier round does not stay.
+    fn undrawn(&self, topology: &Value) -> HashSet<usize> {
         let links = items(&topology["links"]).iter();
-        let relayed =
-            links.filter(|link| used_path(link).is_none() && !items(&link["paths"]).is_empty());
+        let undrawn = links.filter(|link| match own_link(link) {
+            OwnLink::ThroughOthers | OwnLink::Unread => true,
+            OwnLink::Used(_) | OwnLink::Closed => false,
+        });
         let index_of = |link: &Value| self.index_of(link["key"].as_str()?);
-        relayed.filter_map(index_of).collect()
+        undrawn.filter_map(index_of).collect()
     }
 
     /// The path of each link, and the places that its 2 ends tell.
@@ -682,7 +686,7 @@ impl LiveTopology {
             let is_quiet = self
                 .index_of(key)
                 .is_none_or(|index| self.is_quiet_at(index));
-            if let Some(used) = used_path(link)
+            if let OwnLink::Used(used) = own_link(link)
                 && !is_quiet
             {
                 claims.hear(viewer, key, path_of(used.path));
@@ -764,13 +768,33 @@ fn hear_place(places: &mut LinkPlaces, (one, two): (&str, &str), used: PathRepor
     *heard = place.min(*heard);
 }
 
-/// The path in use of a link of the engine, when it is a direct link.
-fn used_path(link: &Value) -> Option<PathReport> {
-    let open = items(&link["paths"]).iter();
+/// What the engine says of a connection of the viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnLink {
+    /// A direct link, with the path that its data takes.
+    Used(PathReport),
+    /// No open path but the one through other members.
+    ThroughOthers,
+    /// The path in use is a word that this build does not know.
+    Unread,
+    /// No path is open.
+    Closed,
+}
+
+fn own_link(link: &Value) -> OwnLink {
+    let open = items(&link["paths"]);
+    if open.is_empty() {
+        return OwnLink::Closed;
+    }
+    if open.iter().all(|path| path["path"] == "multihop") {
+        return OwnLink::ThroughOthers;
+    }
     let open: Vec<PathReport> = open
+        .iter()
         .filter_map(|path| PathReport::deserialize(path).ok())
         .collect();
-    path_in_use(PathKind::deserialize(&link["path"]).ok(), &open)
+    let used = path_in_use(PathKind::deserialize(&link["path"]).ok(), &open);
+    used.map_or(OwnLink::Unread, OwnLink::Used)
 }
 
 fn path_of(kind: PathKind) -> Path {
@@ -861,8 +885,8 @@ mod tests {
     use tokio::sync::watch;
 
     use super::{
-        LOG_LINES, LiveTopology, Moment, Replies, TASKS_SEEN, TASKS_SHOWN, TELLER_LINES, Viewer,
-        clock_of, pings_of,
+        LOG_LINES, LiveTopology, Moment, OwnLink, Replies, TASKS_SEEN, TASKS_SHOWN, TELLER_LINES,
+        Viewer, clock_of, pings_of,
     };
     use crate::a2a::telemetry_report::TelemetryReport;
 
@@ -1670,6 +1694,81 @@ mod tests {
             TELLER_LINES,
             "they name each other in all of them"
         );
+    }
+
+    #[test]
+    fn one_teller_adds_a_few_path_lines_a_round() {
+        let others: Vec<String> = (0..64).map(|index| format!("{:064x}", index + 1)).collect();
+        let rows: Vec<Value> = others
+            .iter()
+            .map(|key| row(&key[60..], key, "udp"))
+            .chain([row("carl", CARL, "udp")])
+            .collect();
+        let mut tracker = tracker();
+        let mut round = |used: &str| {
+            let links: Vec<Value> = others
+                .iter()
+                .map(|peer| json!({"peer": peer, "path": used}))
+                .collect();
+            let report = json!({"tasks": [], "cut": false, "links": links});
+            let report: TelemetryReport =
+                serde_json::from_value(report).expect("the shape that a daemon sends");
+            let mut replies = replies(&rows);
+            replies.telemetry = [(CARL.to_owned(), report)].into();
+            let snapshot = tracker.snapshot(&replies, &at(0));
+            let moved = snapshot.log.iter().filter(|event| event.action == "path");
+            moved.count()
+        };
+        assert_eq!(round("udp"), 0, "the links are new");
+        assert_eq!(
+            round("relay"),
+            TELLER_LINES,
+            "carl cannot push the rest out"
+        );
+    }
+
+    #[test]
+    fn a_path_in_use_of_an_unknown_word_is_no_path_through_others() {
+        let udp = json!({"path": "udp"});
+        let multihop = json!({"path": "multihop"});
+        let told =
+            |used: &str, open: &Value| super::own_link(&json!({"path": used, "paths": open}));
+        assert_eq!(
+            told("pigeon", &json!([udp, multihop])),
+            OwnLink::Unread,
+            "udp can take the data, so it is no way over others"
+        );
+        assert_eq!(
+            told("multihop", &json!([{"path": "pigeon"}, multihop])),
+            OwnLink::Unread,
+            "the other open path may be a direct one"
+        );
+        assert_eq!(
+            told("multihop", &json!([multihop])),
+            OwnLink::ThroughOthers,
+            "nothing else is open"
+        );
+        assert_eq!(
+            told("udp", &json!([])),
+            OwnLink::Closed,
+            "the daemon dropped it"
+        );
+    }
+
+    #[test]
+    fn a_link_of_an_unknown_path_keeps_no_earlier_line() {
+        let mut tracker = tracker();
+        let mut round = |used: &str| {
+            let mut replies = replies(&[row("alice", ALICE, "udp")]);
+            replies.topology =
+                json!({"links": [{"key": ALICE, "path": used, "paths": [{"path": "udp"}]}]});
+            let snapshot = tracker.snapshot(&replies, &at(0));
+            let drawn = snapshot.links.iter().map(|link| link.path);
+            let drawn: Vec<Path> = drawn.collect();
+            drawn
+        };
+        assert_eq!(round("udp"), [Path::Udp], "a known word is drawn");
+        assert_eq!(round("pigeon"), [], "udp would be a guess");
     }
 
     #[test]

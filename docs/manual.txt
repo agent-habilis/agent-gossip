@@ -1105,7 +1105,9 @@ COMMANDS
               also names how far away the other end is on that path
               (local, network or internet). When the two ends tell
               different places, the nearer one holds, so one end alone can
-              say nearer.
+              say nearer. When they tell different paths, the end with the
+              lower key is believed, and the place is the one told for
+              that path.
               The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link
               is drawn once one of its ends has told its path, and keeps
@@ -1131,11 +1133,12 @@ COMMANDS
               The log tells who joined, left, went quiet and came back,
               the first line of each broadcast, each step of a task and
               each link whose path in use changed, with the local time of
-              this machine. A peer that shows up in the first 10 seconds
+              this machine. A change of the path gives a line when the end
+              that told the one before tells the new one. A peer that shows up in the first 10 seconds
               counts as one that was there before. A task that only one
               of its parties tells of, while the other answers, makes no
-              line. A round adds 8 task lines that name one member at
-              most. A task that ended here does not come back. A task
+              line. A round adds 8 task and path lines that name one
+              member at most. A task that ended here does not come back. A task
               with a party that left has no row, and the log tells how
               it ended. When the daemon does not answer, the screen says
               for how long. A card keeps its
