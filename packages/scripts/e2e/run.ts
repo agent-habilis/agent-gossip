@@ -139,16 +139,38 @@ async function routing(): Promise<void> {
 }
 
 async function docsSearch(tab: Browser): Promise<void> {
-  await test('a search stays when the width crosses the breakpoint of the docs', async () => {
-    const shown = `[...document.querySelectorAll('.docs-search input')].filter((field) => field.checkVisibility()).map((field) => field.value).join()`
+  /** Opens the docs, and waits until React has the field: it does not see what is typed before. */
+  const open = async (): Promise<void> => {
     await tab.resize(1280, 800)
     await tab.goto(`${BASE}/docs/`)
+    const ready = `Object.keys(document.querySelector('.docs-side input') ?? {}).some((key) => key.startsWith('__react'))`
+    await until('the search field of React', () => tab.evaluate<boolean>(ready))
+  }
+
+  await test('a search stays when the width crosses the breakpoint of the docs', async () => {
+    const shown = `[...document.querySelectorAll('.docs-search input')].filter((field) => field.checkVisibility()).map((field) => field.value).join()`
+    await open()
     await tab.type('.docs-side input', 'password')
     await tab.see('.search-results a')
     for (const width of [720, 721]) {
       await tab.resize(width, 800)
       equal(await tab.evaluate(shown), 'password', `the search field at ${width} px`)
     }
+  })
+
+  await test('a search says its count once it has run, and no count before', async () => {
+    await open()
+    await tab.evaluate(`(() => {
+      const status = document.querySelector('.docs-search [role=status]')
+      window.__said = []
+      new MutationObserver(() => window.__said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true })
+    })()`)
+    const said = (): Promise<string> => tab.evaluate<string>(`window.__said.join('|')`)
+    await tab.type('.docs-side input', 'password')
+    await until('the first count', async () => /[1-9] results$/.test(await said()))
+    await tab.type('.docs-side input', 'zzqxv')
+    await until('the second count', async () => (await said()).endsWith('|0 results'))
+    assert(/^[1-9] results\|\|0 results$/.test(await said()), `the status said: ${await said()}`)
   })
 }
 

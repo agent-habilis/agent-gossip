@@ -22,7 +22,8 @@ function pagefind(): Promise<Pagefind> {
 
 export function Search() {
   const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<Hit[] | 'error'>([])
+  // With the query they answer: until the next answer comes, the list shows the last one.
+  const [found, setFound] = useState<{ query: string; hits: Hit[] | 'error' }>()
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -34,9 +35,10 @@ export function Search() {
       try {
         const { results } = await (await pagefind()).search(query)
         const data = await Promise.all(results.slice(0, 8).map((result) => result.data()))
-        if (!stale) setHits(data.map((item) => ({ url: item.url, title: item.meta.title ?? item.url, excerpt: item.excerpt })))
+        const hits = data.map((item) => ({ url: item.url, title: item.meta.title ?? item.url, excerpt: item.excerpt }))
+        if (!stale) setFound({ query, hits })
       } catch {
-        if (!stale) setHits('error')
+        if (!stale) setFound({ query, hits: 'error' })
       }
     }, 150)
     return () => {
@@ -97,17 +99,17 @@ export function Search() {
         )}
       </label>
       <p className="visually-hidden" role="status">
-        {open && query.trim() && hits !== 'error' ? `${hits.length} results` : ''}
+        {open && found?.query === query && found.hits !== 'error' ? `${found.hits.length} results` : ''}
       </p>
-      {open && query.trim() && (
+      {open && query.trim() && found && (
         <div className="search-results">
-          {hits === 'error' ? (
+          {found.hits === 'error' ? (
             <p>Search works on the built site.</p>
-          ) : hits.length === 0 ? (
+          ) : found.hits.length === 0 ? (
             <p>No results.</p>
           ) : (
             <ul>
-              {hits.map((hit) => (
+              {found.hits.map((hit) => (
                 <li key={hit.url}>
                   <a href={hit.url}>{hit.title}</a>
                   {/* Pagefind's own excerpt, from our own index: text with <mark>. */}
