@@ -50,6 +50,9 @@ html { scroll-behavior: smooth; scroll-padding-top: var(--under-bar); }
 @media (hover: hover) { .btn--primary:hover { background-color: var(--accent); } }
 .btn--primary:active { background-color: var(--accent); }
 
+/* 1, 2, 3 and not 01, 02, 03. This can go with the next copy of visage. */
+.numbered > *::before { content: counter(num); }
+
 /* ---- the menu of the docs, which is all that their bar has on a narrow screen ---- */
 .site-menu { display: none; position: relative; }
 .site-menu > summary { list-style: none; }
