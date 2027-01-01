@@ -30,8 +30,8 @@ const TRIES: usize = 4;
 /// The cost of a box on the line of another box. It is above all the other costs together.
 const ON_A_NAMED_LINE: u8 = 16;
 /// The rows under the sideways lines of a channel that a line goes through: a name box, and a
-/// row of its line at each side.
-const BOX_GAP: i32 = BOX_ROWS + 2;
+/// row of its line on one side. One row less hides more lines behind the boxes.
+const BOX_GAP: i32 = BOX_ROWS + 1;
 /// The columns of a card that a tap for its pane may hit.
 const PANE_CORNER: i32 = 6;
 pub(crate) type Point = (i32, i32);
