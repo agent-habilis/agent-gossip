@@ -171,7 +171,7 @@ impl Shown {
             return;
         };
         let rest = scene.offset - scene.scrolled;
-        let last = card.top + card.height - window(size, scene.full).1 - rest;
+        let last = card.top + card.height - graph_window(size, scene.full).1 - rest;
         let top = scene.scrolled.max(last).min(card.top - rest);
         self.top.set(top.clamp(0, scene.travel));
     }
@@ -350,6 +350,12 @@ fn window((width, height): Size, full: Option<Kind>) -> Size {
     ((width - sides).max(0), (height - taken).max(0))
 }
 
+/// The window of the graph. A list that fills the window leaves it as it is among the boxes, where
+/// it shows again.
+fn graph_window(size: Size, full: Option<Kind>) -> Size {
+    window(size, full.filter(|kind| *kind == Kind::Topology))
+}
+
 /// The columns of the two boxes that are side by side: the tasks and the log. The layout shares
 /// the row between them, and this asks it what each one gets.
 fn side_by_side(width: i32) -> [i32; 2] {
@@ -423,7 +429,7 @@ impl Scene {
         size: Size,
         placement: &mut Option<Placement>,
     ) -> Self {
-        let (width, height) = window(size, view.full);
+        let (width, height) = graph_window(size, view.full);
         let layout = Layout::placed(placement, &topology, width);
         let selected = view.selected.and_then(|key| {
             let mut peers = topology.peers.iter();
@@ -962,6 +968,32 @@ mod tests {
             shown.scroll(size, -super::SCROLL);
             let rows = graph_rows(&shown, size);
             assert!(rows.iter().any(|row| !row.is_empty()), "{peers}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_that_tab_selects_under_a_full_list_is_in_the_window_of_the_graph() {
+        let size = (80, 40);
+        let (_, height) = window(size, None);
+        for kind in [Kind::Tasks, Kind::Log] {
+            let shown = shown_at(50);
+            shown.show_full(Some(kind));
+            for _ in 0..9 {
+                shown.select_next(size, false);
+                shown.show_full(None);
+                let scene = shown.scene(size);
+                let card = scene.layout.cards.iter();
+                let card = card
+                    .filter(|card| Some(card.peer) == scene.selected)
+                    .map(|card| (card.top - scene.offset, card.height))
+                    .next();
+                let (top, rows) = card.expect("a selection outlives the list that hid its card");
+                assert!(
+                    top >= 0 && top + rows <= height,
+                    "{kind:?}: {top}+{rows} in {height}"
+                );
+                shown.show_full(Some(kind));
+            }
         }
     }
 
