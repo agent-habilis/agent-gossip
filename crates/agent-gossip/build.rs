@@ -26,7 +26,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vergen_gitcl::{Emitter, GitclBuilder};
+#[path = "build/git_stamp.rs"]
+mod git_stamp;
 
 /// Names never staged or embedded: tests, docs, build cruft, local deps, and the
 /// type stubs that `claude plugin test` generates (`types`, and the
@@ -98,13 +99,10 @@ fn main() {
 /// A non-git build (released tarball) silently gets vergen's placeholders
 /// rather than failing — see the module docs for why `idempotent` stays off.
 fn emit_git_stamp() {
-    let Ok(gitcl) = GitclBuilder::default().sha(true).dirty(true).build() else {
-        return;
-    };
-    let _ = Emitter::default()
-        .add_instructions(&gitcl)
-        .and_then(|emitter| emitter.emit());
-    emit_branch_ref_watch();
+    let package =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let _ = git_stamp::write(package.clone(), &mut std::io::stdout());
+    emit_branch_ref_watch(&package);
 }
 
 /// Rerun the stamp when the checked-out branch moves, in a worktree too. vergen watches
@@ -118,13 +116,11 @@ fn emit_git_stamp() {
 /// A ref that is only in `packed-refs` has no file yet, and a commit writes it: the folder
 /// that will hold it is watched instead. A missing path is never emitted, as cargo would rerun
 /// the script on every build. A detached `HEAD` names its commit in `HEAD`, which vergen watches.
-fn emit_branch_ref_watch() {
-    let package =
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let Some(branch) = git(&package, &["symbolic-ref", "-q", "HEAD"]) else {
+fn emit_branch_ref_watch(package: &Path) {
+    let Some(branch) = git(package, &["symbolic-ref", "-q", "HEAD"]) else {
         return;
     };
-    let Some(loose) = git(&package, &["rev-parse", "--git-path", &branch]) else {
+    let Some(loose) = git(package, &["rev-parse", "--git-path", &branch]) else {
         return;
     };
     let loose = package.join(loose);

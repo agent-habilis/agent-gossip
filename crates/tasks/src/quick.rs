@@ -20,6 +20,7 @@ const QUICK_PROGRAMS: &[&str] = &[
     "a2a_status_args.rs",
     "command_help.rs",
     "engine_pin_agreement.rs",
+    "git_stamp.rs",
     "install_contract.rs",
     "log_pins.rs",
     "man_contract.rs",
