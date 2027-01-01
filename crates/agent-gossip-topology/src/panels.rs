@@ -351,9 +351,7 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
         .filter(|peer| !peer.is_observer)
         .count();
     // As the statusline: the icon tells how far the gossip can be found.
-    let icon = topology
-        .visibility
-        .map_or(CHAT, |reach| place_icon(reach, topology.peers[0].computer));
+    let icon = topology.visibility.map_or(CHAT, place_icon);
     let mut right = format!("{icon} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
         right = no_answer(lost);

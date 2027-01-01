@@ -129,12 +129,9 @@ impl NodeDriver for A2aApp {
         if let Ok(serde_json::Value::Object(ownership)) = serde_json::to_value(self.ownership()) {
             fields.extend(ownership);
         }
-        // A status line shows these two in place of an icon of its own. Each is absent when not known.
+        // A status line shows it in place of an icon of its own. It is absent when not known.
         if let Some(visibility) = self.visibility() {
             fields.insert("visibility".to_owned(), visibility.label().into());
-        }
-        if let Some(computer) = self.computer() {
-            fields.insert("computer".to_owned(), computer.label().into());
         }
         // A status line reads the task list from this file, which the app rewrites as tasks move.
         if let Some(path) = self.task_list_path() {
@@ -148,11 +145,6 @@ impl NodeDriver for A2aApp {
         // Clone the render sink into a local so it doesn't alias the `&mut self`
         // passed alongside it.
         let out = self.output.clone();
-        if let Some(computer) = self.late_computer() {
-            let mut fields = serde_json::Map::new();
-            fields.insert("computer".to_owned(), computer.label().into());
-            state.set_discovery(fields);
-        }
         broadcast_params::retain_sent_legs(self, state);
         task_record::tick_task_sweep(state, self, context, &out).await;
         task_record::tick_task_keepalive(state, self, context).await;

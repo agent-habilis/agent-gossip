@@ -194,8 +194,6 @@ pub(crate) struct A2aApp {
     visibility: Option<Place>,
     /// The kind of this computer, once it is read.
     computer: watch::Receiver<Option<Computer>>,
-    /// Whether the state file may still lack the kind: it was not read when the app got it.
-    computer_due: bool,
     role: MemberRole,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
@@ -366,7 +364,6 @@ impl A2aApp {
             ownership: DaemonOwnership::default(),
             visibility: None,
             computer: watch::channel(None).1,
-            computer_due: true,
             role: MemberRole::default(),
             task_list: None,
             output,
@@ -649,16 +646,7 @@ impl A2aApp {
     }
 
     pub(crate) fn set_computer(&mut self, computer: watch::Receiver<Option<Computer>>) {
-        self.computer_due = computer.borrow().is_none();
         self.computer = computer;
-    }
-
-    /// The kind of this computer 1 time, when it arrives after the start: the state file is
-    /// written by then, and takes it with its next write.
-    pub(crate) fn late_computer(&mut self) -> Option<Computer> {
-        let kind = self.computer().filter(|_| self.computer_due)?;
-        self.computer_due = false;
-        Some(kind)
     }
 
     pub(crate) fn computer(&self) -> Option<Computer> {
@@ -1238,13 +1226,12 @@ pub(crate) struct FollowUp {
 mod tests {
     use std::time::Instant;
 
-    use agent_gossip_topology::topology::Computer;
     use habilis_network::ops::SendVerdict;
     use habilis_network::ops::blob::ContentId;
     use habilis_network::protocol::{
         AuthorKey, MeshId, Message, MessageBody, MessageKind, Nickname,
     };
-    use tokio::sync::{oneshot, watch};
+    use tokio::sync::oneshot;
 
     use super::{A2aResponder, DeliveredLeg, rpc_result_from_body};
     use crate::a2a::seq_ledger::SeqLedger;
@@ -1274,30 +1261,6 @@ mod tests {
                 .authored(),
             task_id: TaskId::from(task),
         }
-    }
-
-    #[test]
-    fn a_kind_that_arrives_after_the_start_is_given_once() {
-        let (read, seen) = watch::channel(None);
-        let mut app = super::A2aApp::new();
-        app.set_computer(seen);
-        assert_eq!(app.late_computer(), None, "the system did not answer yet");
-        read.send_replace(Some(Computer::Mini));
-        drop(read);
-        assert_eq!(app.late_computer(), Some(Computer::Mini), "it arrived");
-        assert_eq!(app.late_computer(), None, "the file keeps it from then on");
-        assert_eq!(
-            app.computer(),
-            Some(Computer::Mini),
-            "telemetry tells it still"
-        );
-    }
-
-    #[test]
-    fn a_kind_that_is_known_at_the_start_is_not_given_again() {
-        let mut app = super::A2aApp::new();
-        app.set_computer(watch::channel(Some(Computer::Mini)).1);
-        assert_eq!(app.late_computer(), None, "the first write has it");
     }
 
     #[test]

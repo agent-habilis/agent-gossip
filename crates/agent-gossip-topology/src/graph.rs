@@ -69,7 +69,7 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         let boxes = layout.boxes(topology, &focus.links).into_iter();
         views.extend(boxes.map(|(at, label)| {
             let link = &topology.links[layout.routes[at].link];
-            link_label(label, link, computer_of(topology, link))
+            link_label(label, link)
         }));
     }
     let cards = layout.cards.iter();
@@ -109,14 +109,6 @@ enum Light {
     Dim,
 }
 
-/// The computer of a connection on one computer: what either end tells of it.
-fn computer_of(topology: &Topology, link: &Link) -> Option<Computer> {
-    let (one, two) = link.ends;
-    topology.peers[one]
-        .computer
-        .or(topology.peers[two].computer)
-}
-
 fn computer_icon(computer: Option<Computer>) -> char {
     match computer {
         Some(Computer::Laptop) => '\u{f0322}',
@@ -128,9 +120,9 @@ fn computer_icon(computer: Option<Computer>) -> char {
     }
 }
 
-pub(crate) fn place_icon(place: Place, computer: Option<Computer>) -> char {
+pub(crate) fn place_icon(place: Place) -> char {
     match place {
-        Place::Local => computer_icon(computer),
+        Place::Local => '\u{f0379}',
         Place::Network => '\u{f0317}',
         Place::Internet => '\u{f01e7}',
     }
@@ -138,16 +130,14 @@ pub(crate) fn place_icon(place: Place, computer: Option<Computer>) -> char {
 
 /// The name of the path, and the place when it is known, in a box on its line, with the color of
 /// the line.
-fn link_label(label: Label, link: &Link, computer: Option<Computer>) -> View {
+fn link_label(label: Label, link: &Link) -> View {
     let first = label.left;
     let joint = if label.is_flat {
         Joint::Sides
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let place = link
-        .place
-        .map(|place| (place_icon(place, computer), place.label()));
+    let place = link.place.map(|place| (REACH, place.label()));
     let boxed = name_box(SELECTED, (LINK, link.path.label()), place, joint);
     at((first, label.row - 1), boxed)
 }
@@ -184,6 +174,8 @@ const OBSERVER: char = '\u{f0208}';
 const HARNESS: char = '\u{f018d}';
 const MODEL: char = '\u{f01a7}';
 const LINK: char = '\u{f0318}';
+/// Of the second line of the box of a connection: the word beside it tells the place.
+const REACH: char = '\u{f0352}';
 const PING: char = '\u{f0430}';
 const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
