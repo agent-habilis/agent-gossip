@@ -123,12 +123,9 @@ impl Drop for Stop {
 /// When there is no terminal for the screen or for the keys.
 pub fn check() -> io::Result<()> {
     let has_keys = || {
-        io::stdin().is_terminal()
-            || File::options()
-                .read(true)
-                .write(true)
-                .open("/dev/tty")
-                .is_ok()
+        let mut options = File::options();
+        options.read(true).write(true);
+        io::stdin().is_terminal() || options.open("/dev/tty").is_ok()
     };
     if io::stdout().is_terminal() && has_keys() {
         Ok(())

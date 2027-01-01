@@ -512,7 +512,10 @@ mod tests {
             let told = asked_batches(round, Duration::from_secs(1), &ask).await;
             from += told.passed;
             super::keep(&mut telemetry, told, keys);
-            assert!(telemetry.len() >= held, "no report goes away");
+            assert!(
+                telemetry.len() >= held,
+                "a member not asked keeps what it told"
+            );
             held = telemetry.len();
         }
         held
@@ -522,7 +525,11 @@ mod tests {
     async fn each_member_gets_and_keeps_a_report_when_the_daemon_has_few_places() {
         for count in [32, 64, 100] {
             let keys: Vec<AuthorKey> = (0..count).map(key).collect();
-            assert_eq!(reports_after(count, &keys).await, count, "nobody starves");
+            assert_eq!(
+                reports_after(count, &keys).await,
+                count,
+                "each member has its turn in a while"
+            );
         }
     }
 
@@ -536,13 +543,23 @@ mod tests {
         let wait = Duration::from_millis(50);
         let full_of_other_calls = with_places(&[0]);
         let none = asked_batches(round(true), wait, &full_of_other_calls).await;
-        assert!(none.asked.is_empty() && none.passed == 0, "all wait");
+        assert!(
+            none.asked.is_empty() && none.passed == 0,
+            "with no place, the same members are first again"
+        );
         let few = asked_batches(round(true), wait, with_places(&[3, 0, 0, 0])).await;
-        assert_eq!(few.passed, few.asked.len(), "past the ones asked");
+        assert_eq!(
+            few.passed,
+            few.asked.len(),
+            "the next round begins behind the last one that was reached"
+        );
         let cut = asked_batches(round(true), wait, |_| ready(None)).await;
-        assert_eq!(cut.passed, BATCH_MAX, "past a batch with no reply");
+        assert_eq!(
+            cut.passed, BATCH_MAX,
+            "a daemon too slow for 1 batch must not block the others"
+        );
         let new = asked_batches(round(false), wait, with_places(&[BATCH_MAX])).await;
-        assert_eq!(new.passed, 0, "a round of new members");
+        assert_eq!(new.passed, 0, "it is no turn of the whole list");
     }
 
     #[test]
@@ -550,7 +567,14 @@ mod tests {
         let (alice, bob) = (key(1), key(2));
         let answer = serde_json::json!({"ok": true, "asked": [alice, bob], "peers": []});
         let reply = super::reply_of(&answer.to_string()).expect("a reply of this shape");
-        assert_eq!(reply.asked, [alice, bob]);
-        assert!(super::reply_of(r#"{"ok":false}"#).is_none(), "no reply");
+        assert_eq!(
+            reply.asked,
+            [alice, bob],
+            "a member with no report was asked too"
+        );
+        assert!(
+            super::reply_of(r#"{"ok":false}"#).is_none(),
+            "a refusal is not a reply that asked nobody"
+        );
     }
 }

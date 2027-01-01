@@ -323,7 +323,10 @@ mod tests {
             Tag::Div,
             "a text node cannot become a box, so it is replaced"
         );
-        assert_eq!(box_node, text_node, "in the slot that it left");
+        assert_eq!(
+            box_node, text_node,
+            "else each change of shape would leak a slot"
+        );
         let _ = mounted;
     }
 
@@ -377,7 +380,7 @@ mod tests {
         }
         // The root, the box, and 4 rows of a box and a text each.
         let slots = host.arena.nodes.len();
-        assert!(slots <= 10, "{slots} slots");
+        assert!(slots <= 10, "the arena grew to {slots} with the rounds");
         let _ = mounted;
     }
 

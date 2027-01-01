@@ -120,11 +120,26 @@ mod tests {
         arena.append(parent, child);
         arena.append(child, grandchild);
         arena.free_children(parent);
-        assert_eq!(arena.children(parent).count(), 0, "all children are gone");
-        assert_eq!(arena.get(parent).child_count, 0, "and not counted");
+        assert_eq!(
+            arena.children(parent).count(),
+            0,
+            "a freed child must not be painted"
+        );
+        assert_eq!(
+            arena.get(parent).child_count,
+            0,
+            "layout sizes its lists by the count"
+        );
         let again = [arena.create(Tag::Text), arena.create(Tag::Text)];
-        assert_eq!(again, [child, grandchild], "the slots of the subtree");
-        assert_eq!(arena.nodes.len(), 3, "no new slot");
-        assert!(arena.get(child).first_child.is_none(), "a clean node");
+        assert_eq!(
+            again,
+            [child, grandchild],
+            "the grandchild was freed with its parent"
+        );
+        assert_eq!(arena.nodes.len(), 3, "a long run must not grow");
+        assert!(
+            arena.get(child).first_child.is_none(),
+            "a reused slot must not bring old links"
+        );
     }
 }

@@ -135,7 +135,8 @@ mod tests {
         let key = |byte: u8| AuthorKey::from([byte; 32]);
         let keys = vec![key(1), key(2), key(3), key(4)];
         let live = [key(1), key(3), key(4)];
-        assert_eq!(super::chosen(keys.clone(), &live, 2), [key(1), key(3)]);
+        let two = super::chosen(keys.clone(), &live, 2);
+        assert_eq!(two, [key(1), key(3)], "2 gets no ask, so 3 takes its place");
         assert!(super::chosen(keys, &live, 0).is_empty(), "a full registry");
     }
 
