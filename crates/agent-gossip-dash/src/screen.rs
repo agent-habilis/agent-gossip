@@ -398,20 +398,11 @@ impl Scene {
 
     /// The card whose pane a tap just outside it means: none where the name of a line is.
     fn card_beside(&self, (column, row): Point) -> Option<&Card> {
-        let links = self.topology.links.iter().enumerate().filter(|(_, link)| {
-            let (one, two) = link.ends;
-            self.selected.is_some_and(|peer| one == peer || two == peer)
+        let names = graph::names(&self.topology, &self.layout, self.selected);
+        let is_named = names.iter().any(|(at, label)| {
+            let link = &self.topology.links[self.layout.routes[*at].link];
+            label_columns(link, label).contains(&column) && label_rows(link, label).contains(&row)
         });
-        let links = links.map(|(index, _)| index).collect();
-        let is_named = self
-            .layout
-            .boxes(&self.topology, &links)
-            .iter()
-            .any(|(at, label)| {
-                let link = &self.topology.links[self.layout.routes[*at].link];
-                label_columns(link, label).contains(&column)
-                    && label_rows(link, label).contains(&row)
-            });
         let mut cards = self.layout.cards.iter();
         cards
             .find(|card| card.is_near_pane_corner((column, row)))
@@ -426,20 +417,22 @@ impl Scene {
     ) -> Self {
         let (width, height) = window(size, view.full);
         let layout = Layout::placed(placement, &topology, width);
-        // The line that says what is not drawn is under the graph.
-        let hidden = layout.height + i32::from(layout.undrawn > 0) - height;
+        let selected = view.selected.and_then(|key| {
+            let mut peers = topology.peers.iter();
+            peers.position(|peer| peer.key == key)
+        });
+        let hidden = graph::rows(&topology, &layout, selected) - height;
+        // The names come and go with the selection, and move no card in a window that holds all.
+        let unnamed = graph::rows(&topology, &layout, None) - height;
         Self {
             switches: view.switches,
             notice: view.notice,
-            selected: view.selected.and_then(|key| {
-                let mut peers = topology.peers.iter();
-                peers.position(|peer| peer.key == key)
-            }),
             offset: if hidden < 0 {
-                hidden / 2
+                (unnamed / 2).max(hidden)
             } else {
                 view.top.clamp(0, hidden)
             },
+            selected,
             full: view.full,
             skipped: view.skipped,
             topology,
@@ -615,7 +608,9 @@ mod tests {
     use visage_tui::tui::width;
     use visage_tui::{Signal, Step};
 
-    use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
+    use super::{
+        BOX_PADDING, Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window,
+    };
     use crate::graph::{CHAT, PEER};
     use crate::layout::{Card, Label, Layout, Route, label_columns, label_rows};
     use crate::mock::{self, Mock};
@@ -654,6 +649,46 @@ mod tests {
     fn paint(shown: &Shown, size: Size) -> ScreenBuffer {
         let mut app = Runtime::terminal(screen(shown.clone(), Signal::new(size)));
         render_frame(&mut app, &mut LayoutState::new(), None, size).1
+    }
+
+    /// The row under the last card, line or name of `scene`.
+    fn lowest_row(scene: &Scene) -> i32 {
+        let names = crate::graph::names(&scene.topology, &scene.layout, scene.selected);
+        let ends = names.iter().map(|(at, label)| {
+            let link = &scene.topology.links[scene.layout.routes[*at].link];
+            *label_rows(link, label).end() + 1
+        });
+        ends.fold(scene.layout.height, i32::max)
+    }
+
+    #[test]
+    fn the_end_of_a_scroll_shows_the_last_row_of_the_graph() {
+        let size = (80, 24);
+        let (_, height) = window(size, None);
+        // The last row of the graph in the window: the title and the padding are over the first.
+        let last = usize::try_from(1 + height).expect("the window has rows");
+        for peers in [3, 9] {
+            let shown = shown_at(50);
+            set_story(&shown, 50, peers);
+            shown.scroll(size, i32::MAX / 2);
+            let end = shown.view(size).0;
+            let row = &frame(&shown, size)[last];
+            assert!(
+                row.chars().any(|cell| !" │".contains(cell)),
+                "{peers} peers: {row:?}"
+            );
+            shown.scroll(size, -super::SCROLL);
+            assert_eq!(shown.view(size).0, end - super::SCROLL, "{peers} peers");
+
+            // A name can reach under the last line, and the scroll reaches its end.
+            for peer in 0..peers {
+                shown.set_selected(Some(peer));
+                shown.scroll(size, i32::MAX / 2);
+                let scene = shown.scene(size);
+                let lowest = lowest_row(&scene);
+                assert_eq!(scene.offset + height, lowest, "{peers} peers, {peer}");
+            }
+        }
     }
 
     /// `cargo test -p agent-gossip-dash print -- --ignored --nocapture`
@@ -2448,7 +2483,9 @@ mod tests {
             let card = card_of(shown, size, peer);
             let cell = |value: i32| usize::try_from(value).expect("a card is on the screen");
             let screen_rows = frame(shown, size);
-            let card_rows = &screen_rows[cell(card.top)..cell(card.top + card.height)];
+            // The border and the padding are over the first row of the window.
+            let top = card.top - shown.scene(size).offset + 1 + i32::from(BOX_PADDING.top);
+            let card_rows = &screen_rows[cell(top)..cell(top + card.height)];
             let inside = card_rows.iter().flat_map(|row| {
                 let cells = row.chars().skip(cell(card.left));
                 cells.take(cell(card.width))

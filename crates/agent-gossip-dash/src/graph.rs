@@ -6,7 +6,7 @@ use visage_tui::{
     AlignItems, Animation, Attrs, Border, Color, DivProps, FlexDirection, Position, View, Wire,
 };
 
-use crate::layout::{CARD_SIDES, Card, Label, Layout, Route, shown_computer};
+use crate::layout::{CARD_SIDES, Card, Label, Layout, Route, label_rows, shown_computer};
 use crate::panels::{SIDES, dots};
 use crate::topology::{Computer, Link, Peer, Place, Topology};
 use crate::widgets::{Joint, SELECTED, flexible, name_box, row, styled, text};
@@ -34,6 +34,39 @@ impl Focus {
             peers,
         }
     }
+}
+
+/// The rows that [`canvas`] draws on.
+pub(crate) fn rows(topology: &Topology, layout: &Layout, selected: Option<usize>) -> i32 {
+    let names = names(topology, layout, selected).into_iter();
+    let names = names.map(|(at, label)| {
+        let link = &topology.links[layout.routes[at].link];
+        label_rows(link, &label).end() + 1
+    });
+    let note = (layout.undrawn > 0).then_some(layout.height + 1);
+    let hint = alone(topology, layout).map(|card| hint_row(card) + 1);
+    let all = names.chain(note).chain(hint);
+    all.fold(layout.height, i32::max)
+}
+
+/// The names on the lines: one for each route of a link of the selected peer.
+pub(crate) fn names(
+    topology: &Topology,
+    layout: &Layout,
+    selected: Option<usize>,
+) -> Vec<(usize, Label)> {
+    let focus = selected.map(|peer| Focus::new(topology, peer));
+    focus.map_or_else(Vec::new, |focus| layout.boxes(topology, &focus.links))
+}
+
+/// The card of a gossip with 1 peer, which has a hint under it.
+fn alone<'layout>(topology: &Topology, layout: &'layout Layout) -> Option<&'layout Card> {
+    let card = layout.cards.first();
+    card.filter(|_| topology.peers.len() == 1)
+}
+
+fn hint_row(card: &Card) -> i32 {
+    card.top + card.height + 1
 }
 
 pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usize>) -> Vec<View> {
@@ -65,26 +98,21 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         View::wires(wires.collect())
     };
     let mut views = vec![layer(false), layer(true)];
-    if let Some(focus) = &focus {
-        let boxes = layout.boxes(topology, &focus.links).into_iter();
-        views.extend(boxes.map(|(at, label)| {
-            let link = &topology.links[layout.routes[at].link];
-            link_label(label, link)
-        }));
-    }
+    let names = names(topology, layout, selected).into_iter();
+    views.extend(names.map(|(at, label)| {
+        let link = &topology.links[layout.routes[at].link];
+        link_label(label, link)
+    }));
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
     if layout.undrawn > 0 {
         let told = format!("{} links not drawn", layout.undrawn);
         views.push(at((0, layout.height), text(Color::BrightBlack, &told)));
     }
-    if let ([card], [_]) = (layout.cards.as_slice(), topology.peers.as_slice()) {
+    if let Some(card) = alone(topology, layout) {
         let hint = "no peers yet";
         let half = i32::try_from(hint.len() / 2).unwrap_or(0);
-        let place = (
-            card.left + card.width / 2 - half,
-            card.top + card.height + 1,
-        );
+        let place = (card.left + card.width / 2 - half, hint_row(card));
         views.push(at(place, text(Color::BrightBlack, hint)));
     }
     views

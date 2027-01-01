@@ -222,7 +222,17 @@ impl Layout {
         };
         let mut layout = placement.drawn(topology);
         layout.cut_idle_cards(topology);
+        layout.end_at_the_drawing();
         layout
+    }
+
+    /// The rows that the cards and the lines take. The rows that a channel keeps for lines and
+    /// boxes that are not there are no part of the drawing, or a scroll would end on them.
+    fn end_at_the_drawing(&mut self) {
+        let cards = self.cards.iter().map(|card| card.top + card.height);
+        let lines = self.routes.iter().flat_map(|route| &route.points);
+        let lines = lines.map(|(_, row)| row + 1);
+        self.height = cards.chain(lines).max().unwrap_or(0);
     }
 
     /// A name box for each route of a link in `links`, by the index of the route. It lies over
@@ -1224,7 +1234,7 @@ fn lay_out(lines: &mut [Vec<Card>], ways: &[Way], kept: &[i32]) -> Layout {
         cards: lines.iter().flatten().cloned().collect(),
         routes,
         undrawn: 0,
-        height: row,
+        height: 0,
         width: 0,
     }
 }
