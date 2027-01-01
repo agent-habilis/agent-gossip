@@ -182,3 +182,5 @@ textarea,
   -webkit-user-select: text;
   user-select: text;
 }
+/* An identifier is one word, longer than the card of a room is wide. */
+[data-invite] .selectable { overflow-wrap: anywhere; }
