@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 }
 
-export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' }
+export const viewport: Viewport = { themeColor: '#000', viewportFit: 'cover' }
 
 /**
  * The second root layout, beside `(shell)`. Deliberately bare: no site bar and
@@ -20,7 +20,7 @@ export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' 
  */
 export default function WebappLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" dir="ltr" style={{ colorScheme: 'dark', background: '#111113' }}>
+    <html lang="en" dir="ltr" style={{ colorScheme: 'dark', background: '#000' }}>
       <head>
         <meta name="color-scheme" content="dark" />
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -29,7 +29,7 @@ export default function WebappLayout({ children }: { children: ReactNode }) {
           First-paint guard: the page's colours before any stylesheet or script
           runs, so a hard reload never flashes white (see webapp/app.css).
         */}
-        <style>{`html { color-scheme: dark; background: #111113; color: #fff; }`}</style>
+        <style>{`html { color-scheme: dark; background: #000; color: #fff; }`}</style>
       </head>
       <body>{children}</body>
     </html>

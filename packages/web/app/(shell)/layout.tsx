@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   twitter: { card: 'summary_large_image', images: ['/og-ghosts.png'] },
 }
 
-export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' }
+export const viewport: Viewport = { themeColor: '#000', viewportFit: 'cover' }
 
 /**
  * The docs and blog root: Nextra compiles the MDX and builds the page map, and
@@ -30,7 +30,7 @@ export const viewport: Viewport = { themeColor: '#111113', viewportFit: 'cover' 
  */
 export default function ShellLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" data-scale="ios" style={{ colorScheme: 'dark', background: '#111113' }}>
+    <html lang="en" data-scale="ios" style={{ colorScheme: 'dark', background: '#000' }}>
       <head>
         {/* Until the style sheets are here, the page is dark and not white. */}
         <meta name="color-scheme" content="dark" />

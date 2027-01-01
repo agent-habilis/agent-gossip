@@ -7,7 +7,7 @@
   /* The colour of the site: the hero and the mascot, and nothing else. A new place
      for it is a decision, so it names this one. --accent is neutral. */
   --brand: rgb(255 208 0);
-  --bg: rgb(17 17 19);
+  --bg: rgb(0 0 0);
   --bg2: rgb(30 30 33);
   --bg3: rgb(46 46 50);
   --accent: var(--label);

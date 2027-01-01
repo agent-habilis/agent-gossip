@@ -12,7 +12,7 @@
 :root:root {
   color-scheme: dark;
   --bg: #1e1e21;
-  --bg-sunken: #111113;
+  --bg-sunken: #000000;
   --bg-raised: #2e2e32;
   --bg-selected: #636366;
   --fg: #ffffff;
