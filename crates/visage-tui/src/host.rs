@@ -21,10 +21,10 @@ pub trait Host {
     /// Inserts `node` into `parent`'s children, immediately before
     /// `before` (`None` appends).
     fn insert(&mut self, parent: Self::Node, node: Self::Node, before: Option<Self::Node>);
-    /// Removes `node` from wherever it currently is — self-locating, like
-    /// the DOM's.
+    /// Removes `node` from wherever it currently is, with all below it — self-locating,
+    /// like the DOM's. The handles of what it removes are dead.
     fn remove(&mut self, node: Self::Node);
-    /// Drops every child of `parent` in one op.
+    /// Removes every child of `parent` in one op, as [`remove`](Self::remove) does.
     fn clear(&mut self, parent: Self::Node);
 
     fn next_sibling(&self, node: Self::Node) -> Option<Self::Node>;

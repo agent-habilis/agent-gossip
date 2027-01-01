@@ -112,28 +112,19 @@ mod tests {
     }
 
     #[test]
-    fn clear_children_orphans_everyone_without_freeing_slots() {
+    fn a_freed_subtree_leaves_its_slots_for_the_next_nodes() {
         let mut arena = Arena::new();
         let parent = arena.create(Tag::Div);
-        let first = arena.create(Tag::Div);
-        let second = arena.create(Tag::Div);
-        arena.append(parent, first);
-        arena.append(parent, second);
-        arena.clear_children(parent);
-        assert_eq!(
-            arena.children(parent).count(),
-            0,
-            "clear children leaves the parent with no children"
-        );
-        assert_eq!(
-            arena.get(parent).child_count,
-            0,
-            "the parent's child count is zero after clear"
-        );
-        assert_eq!(
-            arena.get(first).parent,
-            None,
-            "a cleared child has no parent"
-        );
+        let child = arena.create(Tag::Div);
+        let grandchild = arena.create(Tag::Text);
+        arena.append(parent, child);
+        arena.append(child, grandchild);
+        arena.free_children(parent);
+        assert_eq!(arena.children(parent).count(), 0, "all children are gone");
+        assert_eq!(arena.get(parent).child_count, 0, "and not counted");
+        let again = [arena.create(Tag::Text), arena.create(Tag::Text)];
+        assert_eq!(again, [child, grandchild], "the slots of the subtree");
+        assert_eq!(arena.nodes.len(), 3, "no new slot");
+        assert!(arena.get(child).first_child.is_none(), "a clean node");
     }
 }

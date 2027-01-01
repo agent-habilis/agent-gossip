@@ -106,11 +106,11 @@ impl Host for TuiHost {
     }
 
     fn remove(&mut self, node: NodeId) {
-        self.arena.detach(node);
+        self.arena.free(node);
     }
 
     fn clear(&mut self, parent: NodeId) {
-        self.arena.clear_children(parent);
+        self.arena.free_children(parent);
     }
 
     fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
