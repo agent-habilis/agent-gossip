@@ -13,7 +13,7 @@ use visage_tui::tui::layout;
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
-use crate::layout::{Card, Layout, Placement, Point, label_columns, label_rows};
+use crate::layout::{Card, Label, Layout, Placement, Point, label_columns, label_rows};
 use crate::pane::Pane;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, Selected, events_of, footer, gossip_pill, log,
@@ -369,6 +369,8 @@ struct Scene {
     layout: Layout,
     /// The peer that the user looks at, if it is still there.
     selected: Option<usize>,
+    /// The names on the lines of the selected peer. To place them is the costly part of a frame.
+    names: Vec<(usize, Label)>,
     full: Option<Kind>,
     skipped: i32,
     /// Whether the source has another gossip.
@@ -401,8 +403,7 @@ impl Scene {
 
     /// The card whose pane a tap just outside it means: none where the name of a line is.
     fn card_beside(&self, (column, row): Point) -> Option<&Card> {
-        let names = graph::names(&self.topology, &self.layout, self.selected);
-        let is_named = names.iter().any(|(at, label)| {
+        let is_named = self.names.iter().any(|(at, label)| {
             let link = &self.topology.links[self.layout.routes[*at].link];
             label_columns(link, label).contains(&column) && label_rows(link, label).contains(&row)
         });
@@ -427,7 +428,8 @@ impl Scene {
         // A graph that fits is in the middle. Only the nodes and the size decide this, and what is
         // drawn only says how far a scroll goes.
         let rest = ((layout.reserved - height) / 2).min(0);
-        let travel = (graph::rows(&topology, &layout, selected) - height - rest).max(0);
+        let names = graph::names(&topology, &layout, selected);
+        let travel = (graph::rows(&topology, &layout, &names) - height - rest).max(0);
         let scrolled = view.top.clamp(0, travel);
         Self {
             switches: view.switches,
@@ -436,6 +438,7 @@ impl Scene {
             scrolled,
             travel,
             selected,
+            names,
             full: view.full,
             skipped: view.skipped,
             topology,
@@ -533,7 +536,7 @@ impl Scene {
         };
         let graph = View::div(
             props,
-            graph::canvas(&self.topology, &self.layout, self.selected),
+            graph::canvas(&self.topology, &self.layout, (self.selected, &self.names)),
         );
         let title = gossip_pill(&self.topology, self.selected, width);
         panel(&title, None, BOX_PADDING, vec![graph])
@@ -655,8 +658,7 @@ mod tests {
 
     /// The row under the last card, line or name of `scene`.
     fn lowest_row(scene: &Scene) -> i32 {
-        let names = crate::graph::names(&scene.topology, &scene.layout, scene.selected);
-        let ends = names.iter().map(|(at, label)| {
+        let ends = scene.names.iter().map(|(at, label)| {
             let link = &scene.topology.links[scene.layout.routes[*at].link];
             *label_rows(link, label).end() + 1
         });
@@ -2948,8 +2950,8 @@ mod tests {
                 };
                 scene.layout.cards = vec![card.clone()];
                 let cell = (left + 19, top - 1);
-                let boxes = scene.layout.boxes(&scene.topology, &links);
-                let is_named = boxes.iter().any(|(at, label)| {
+                scene.names = scene.layout.boxes(&scene.topology, &links);
+                let is_named = scene.names.iter().any(|(at, label)| {
                     let link = &scene.topology.links[scene.layout.routes[*at].link];
                     label_columns(link, label).contains(&cell.0)
                         && label_rows(link, label).contains(&cell.1)
@@ -2964,6 +2966,7 @@ mod tests {
             "a drawn name is no free cell"
         );
         scene.selected = None;
+        scene.names.clear();
         assert_eq!(
             scene.card_for_pane((column, row)),
             Some(&below),

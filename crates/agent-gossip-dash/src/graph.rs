@@ -36,17 +36,20 @@ impl Focus {
     }
 }
 
-/// The rows that [`canvas`] draws on.
-pub(crate) fn rows(topology: &Topology, layout: &Layout, selected: Option<usize>) -> i32 {
-    let names = names(topology, layout, selected).into_iter();
-    let names = names.map(|(at, label)| {
-        let link = &topology.links[layout.routes[at].link];
-        label_rows(link, &label).end() + 1
+/// The row under the drawing and its names, where [`canvas`] says which links it left out.
+fn end(topology: &Topology, layout: &Layout, names: &[(usize, Label)]) -> i32 {
+    let ends = names.iter().map(|(at, label)| {
+        let link = &topology.links[layout.routes[*at].link];
+        label_rows(link, label).end() + 1
     });
-    let note = (layout.undrawn > 0).then_some(layout.height + 1);
-    let hint = alone(topology, layout).map(|card| hint_row(card) + 1);
-    let all = names.chain(note).chain(hint);
-    all.fold(layout.height, i32::max)
+    ends.fold(layout.height, i32::max)
+}
+
+/// The rows that [`canvas`] draws on.
+pub(crate) fn rows(topology: &Topology, layout: &Layout, names: &[(usize, Label)]) -> i32 {
+    let note = i32::from(layout.undrawn > 0);
+    let hint = alone(topology, layout).map_or(0, |card| hint_row(card) + 1);
+    (end(topology, layout, names) + note).max(hint)
 }
 
 /// The names on the lines: one for each route of a link of the selected peer.
@@ -69,7 +72,11 @@ fn hint_row(card: &Card) -> i32 {
     card.top + card.height + 1
 }
 
-pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usize>) -> Vec<View> {
+pub(crate) fn canvas(
+    topology: &Topology,
+    layout: &Layout,
+    (selected, names): (Option<usize>, &[(usize, Label)]),
+) -> Vec<View> {
     let focus = selected.map(|peer| Focus::new(topology, peer));
     let is_dim = |route: &Route| {
         let focus = focus.as_ref();
@@ -98,16 +105,16 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         View::wires(wires.collect())
     };
     let mut views = vec![layer(false), layer(true)];
-    let names = names(topology, layout, selected).into_iter();
-    views.extend(names.map(|(at, label)| {
-        let link = &topology.links[layout.routes[at].link];
-        link_label(label, link)
+    views.extend(names.iter().map(|(at, label)| {
+        let link = &topology.links[layout.routes[*at].link];
+        link_label(*label, link)
     }));
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
     if layout.undrawn > 0 {
         let told = format!("{} links not drawn", layout.undrawn);
-        views.push(at((0, layout.height), text(Color::BrightBlack, &told)));
+        let place = (0, end(topology, layout, names));
+        views.push(at(place, text(Color::BrightBlack, &told)));
     }
     if let Some(card) = alone(topology, layout) {
         let hint = "no peers yet";
