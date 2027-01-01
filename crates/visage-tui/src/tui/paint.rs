@@ -540,7 +540,9 @@ impl Canvas<'_> {
         let mut column = x;
         for cluster in graphemes(text) {
             let width = char_width(cluster);
-            if width == 0 {
+            // A control character would reach the terminal as a command, and a bidi one would
+            // turn the text around. Here, so that no field of a screen can forget it.
+            if width == 0 || cluster.chars().any(is_unsafe_to_show) {
                 continue; // never advances the column
             }
             if column >= self.clip.right {
@@ -550,6 +552,10 @@ impl Canvas<'_> {
             column += i32::try_from(width).unwrap_or(0);
         }
     }
+}
+
+fn is_unsafe_to_show(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn set(buffer: &mut ScreenBuffer, (row, column): (i32, i32), cluster: &str, style: Style) {
@@ -593,6 +599,28 @@ mod tests {
         assert_eq!(buffer.chars[0], "h", "the first cell holds h");
         assert_eq!(buffer.chars[1], "i", "the second cell holds i");
         assert_eq!(buffer.chars[2], " ", "the third cell holds a space");
+    }
+
+    #[test]
+    fn control_and_bidi_characters_of_a_text_and_a_title_reach_no_cell() {
+        let mut buffer = ScreenBuffer::new(12, 2);
+        let clip = super::screen_of(&buffer);
+        let mut canvas = super::Canvas {
+            buffer: &mut buffer,
+            clip,
+        };
+        let hostile = "a\u{1b}[2J\u{202e}b\r\n\u{9b}\u{2066}c\u{7}";
+        canvas.write((0, 0), hostile, super::ROOT_STYLE);
+        let shown: String = buffer.chars[..12].concat();
+        assert_eq!(
+            shown.trim_end(),
+            "a[2Jbc",
+            "what is left of an escape sequence is plain text"
+        );
+        assert!(
+            !buffer.chars.concat().chars().any(super::is_unsafe_to_show),
+            "no cell holds one"
+        );
     }
 
     #[test]
