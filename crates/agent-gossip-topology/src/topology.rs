@@ -88,7 +88,7 @@ pub struct Peer {
     pub nickname: String,
     /// The start of the public key. It tells apart two peers with one nickname.
     pub key: String,
-    /// Whether it only watches the gossip, as a topology screen does. It runs no agent.
+    /// Whether it only watches the gossip, as a dashboard does. It runs no agent.
     pub is_observer: bool,
     /// The program that runs its agent.
     pub harness: Option<String>,

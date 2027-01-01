@@ -38,7 +38,7 @@ fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
     let Some(given) = given else {
         return match local {
             [] => bail!(
-                "no gossip on this machine. Give one: `agent-gossip topology <gossip id or invite>`"
+                "no gossip on this machine. Give one: `agent-gossip dashboard <gossip id or invite>`"
             ),
             [only] => Ok(only.mesh.clone()),
             several => bail!(
@@ -60,7 +60,7 @@ fn chosen(given: Option<&str>, local: &[LocalGossip]) -> Result<String> {
         [only] => Ok(only.mesh.clone()),
         [] => bail!(
             "no gossip named {wanted} on this machine. Give its id or an invite: \
-             `agent-gossip topology <gossip id or invite>`"
+             `agent-gossip dashboard <gossip id or invite>`"
         ),
         several => bail!(
             "several gossips are named {wanted}. Run one of:\n{}",
@@ -195,7 +195,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("agent-gossip topology <gossip id"),
+                .contains("agent-gossip dashboard <gossip id"),
             "got: {error}"
         );
     }
