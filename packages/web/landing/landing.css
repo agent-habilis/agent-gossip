@@ -17,7 +17,7 @@
 }
 .hero-text { display: grid; gap: var(--space-6); }
 .hero .poster { font-size: clamp(4.2rem, 10.5vw, 8.4rem); line-height: 0.86; font-weight: 700; }
-.hero .lead { max-width: 27em; font-size: var(--size-title3); font-weight: 500; }
+.hero .lead { max-width: 27em; font-size: var(--size-title3); line-height: var(--type-title-3-line); font-weight: 500; }
 /* 50px on each side keep it off the eyes of the balloon at the right edge. */
 .hero-mascot { width: min(100% - 100px, 500px); justify-self: center; }
 .mascot { display: block; width: 100%; height: auto; filter: drop-shadow(0 14px 22px rgb(160 100 0 / 0.28)); }
@@ -56,7 +56,7 @@
 .install { display: grid; gap: var(--space-5); }
 .install-head, .demo-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-5); }
 .command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-radius: var(--radius-md); background: var(--bg); }
-.command code { flex: 1 1 260px; min-width: 0; font-size: var(--size-lead); line-height: 1.6; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+.command code { flex: 1 1 260px; min-width: 0; font-size: var(--type-body); line-height: var(--type-body-loose); overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
 /* On one line where it fits. Not `nowrap`: on a phone of 320px the longer part is
    wider than the box, and made it wider than its section. */
 .command-part { display: inline-block; }
@@ -91,8 +91,8 @@
 }
 /* .i is 1.25em: the symbol is 22px */
 .feature .i-badge { box-sizing: border-box; width: var(--feature-badge); height: var(--feature-badge); margin-bottom: var(--feature-gap); background: var(--feature-badge-bg); color: var(--label); font-size: calc(22px / 1.25); }
-.feature .h3 { margin-bottom: 4px; font-family: var(--font-rounded); font-size: 20px; font-weight: 600; }
-.feature-text { color: var(--text-quiet); font-size: 15px; text-wrap: pretty; }
+.feature .h3 { margin-bottom: 4px; font-family: var(--font-rounded); font-size: var(--type-title-3); line-height: var(--type-title-3-line); font-weight: 600; }
+.feature-text { color: var(--text-quiet); font-size: var(--type-subhead); line-height: var(--type-subhead-line); text-wrap: pretty; }
 @media (max-width: 430px) { .feature { --feature-pad: 16px; } }
 @media (forced-colors: active) { .feature .i-badge { border: 1px solid CanvasText; } }
 @media (max-width: 639px) {

@@ -32,6 +32,14 @@
   --info: #3cd3fe;
   --app-sans: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --app-gap: 12px;
+  /* Body of Apple's iOS text styles, 17 / 22, as on the site */
+  --ms-font-size: 1rem;
+  --ms-row: calc(22rem / 17);
+}
+/* The root is 17px, and on a touch screen it is the text size that the reader has set. */
+html { font-size: 106.25%; }
+@media (pointer: coarse) {
+  @supports (font: -apple-system-body) { html { font: -apple-system-body; } }
 }
 
 html body {
@@ -124,9 +132,7 @@ button[data-variant="primary"]:active:not(:disabled) { background: var(--accent-
 @media (pointer: coarse) {
   button[data-variant], .app-link { min-height: 44px; }
   .app-link { display: inline-flex; align-items: center; }
-  /* under 16px, iOS zooms the page on focus */
   .app div[data-width] { min-height: 44px; }
-  input { font-size: 16px; }
 }
 @media (max-width: 520px) {
   /* in a room the crumb and the actions need the width */
@@ -146,7 +152,8 @@ button[data-variant="primary"]:active:not(:disabled) { background: var(--accent-
 .app-card button[data-variant] { width: 100%; min-height: 44px; }
 .app-card div[data-width] { min-height: 44px; }
 .app-card img { width: 102px; height: 96px; }
-.app-title { margin: 0; font-family: var(--app-sans); font-size: 1.6rem; line-height: 1.2; }
+/* Title 2, 22 / 28 */
+.app-title { margin: 0; font-family: var(--app-sans); font-size: calc(22rem / 17); line-height: calc(28 / 22); }
 .app-foot {
   flex-shrink: 0;
   display: flex;
