@@ -45,7 +45,7 @@
 @media (max-width: 860px) {
   /* The same space over the letters of the title, over the mascot and under it.
      The line box of the title starts 0.152em over its t. */
-  .hero.card--solid { --poster: clamp(4rem, 21vw, 8rem); --even: calc(30px + 0.152 * var(--poster)); grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 30px 22px var(--even); }
+  .hero.card--solid { --poster: min(max(4rem, 21vw), 8rem, 24vw); --even: calc(30px + 0.152 * var(--poster)); grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 30px 22px var(--even); }
   .hero-text { gap: var(--space-5); }
   .hero .poster { font-size: var(--poster); }
   .hero-mascot { width: min(80%, 420px); margin-top: calc(var(--even) - var(--space-5)); }
