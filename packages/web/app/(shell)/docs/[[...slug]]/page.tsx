@@ -54,7 +54,7 @@ export default async function DocsPage(props: Props) {
               <span />
             )}
             {next && (
-              <a className="btn btn--lg" href={next.href}>
+              <a className="btn btn--primary btn--lg" href={next.href}>
                 {next.title}
                 <span className="i i-arrow-right" aria-hidden="true" />
               </a>
