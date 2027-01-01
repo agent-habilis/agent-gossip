@@ -21,7 +21,7 @@ use crate::panels::{
 };
 use crate::source::Source;
 use crate::topology::{Peer, Topology};
-use crate::widgets::{HALVES, flexible, half, panel, row};
+use crate::widgets::{BOX_ROWS, HALVES, flexible, half, panel, row};
 
 /// The time between two ticks, as in the agent-gossip plugins.
 const TICK: Duration = Duration::from_millis(130);
@@ -57,7 +57,8 @@ pub fn show(first: Topology, source: impl Source + 'static) -> io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Press {
     mouse: MouseEvent,
-    /// The row of the layout under it.
+    /// The rows scrolled, plus the screen row of the press. Less the row of the mouse later, it
+    /// is the new scroll.
     row: i32,
 }
 
@@ -67,7 +68,8 @@ struct Shown {
     source: Rc<RefCell<dyn Source>>,
     /// Moves the wave of the tasks.
     tick: Signal<i32>,
-    /// The first row in the window.
+    /// The rows that the user has scrolled. Only a user writes them, so that the drawing never
+    /// moves a card by itself.
     top: Signal<i32>,
     /// The key of the peer that the user looks at. An index would move to another peer when a
     /// snapshot lists them in another way.
@@ -266,7 +268,9 @@ impl Shown {
             }
             let is_graph = self.full.peek().is_none_or(|kind| kind == Kind::Topology);
             if self.dragged.peek() && is_graph {
-                self.top.set(press.row - i32::from(mouse.row));
+                let travel = self.view(size).1;
+                let top = press.row - i32::from(mouse.row);
+                self.top.set(top.clamp(0, travel));
             }
         } else if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             let press = self.held.peek();
@@ -425,12 +429,14 @@ impl Scene {
             let mut peers = topology.peers.iter();
             peers.position(|peer| peer.key == key)
         });
-        // A graph that fits is in the middle. Only the nodes and the size decide this, and what is
-        // drawn only says how far a scroll goes.
+        // A graph that fits is in the middle. Only the nodes and the size decide where a card is:
+        // what is drawn only says how far the user can scroll.
         let rest = ((layout.reserved - height) / 2).min(0);
         let names = graph::names(&topology, &layout, selected);
         let travel = (graph::rows(&topology, &layout, &names) - height - rest).max(0);
-        let scrolled = view.top.clamp(0, travel);
+        // A name box under the last line, and the note under it, go this far past the channels.
+        let most = (layout.reserved + BOX_ROWS - 1 - height - rest).max(0);
+        let scrolled = view.top.clamp(0, most);
         Self {
             switches: view.switches,
             notice: view.notice,
@@ -505,7 +511,9 @@ impl Scene {
             }
             Some(Kind::Log) => vec![log(topology, self.selected, self.full_room(size))],
         };
-        let hidden = self.hidden_entries(size).unwrap_or(self.travel);
+        let hidden = self
+            .hidden_entries(size)
+            .unwrap_or_else(|| self.travel.max(self.scrolled));
         let is_full = self.full.is_some();
         let selected = match self.selected {
             None => Selected::Nothing,
@@ -656,13 +664,20 @@ mod tests {
         render_frame(&mut app, &mut LayoutState::new(), None, size).1
     }
 
-    /// The row under the last card, line or name of `scene`.
-    fn lowest_row(scene: &Scene) -> i32 {
-        let ends = scene.names.iter().map(|(at, label)| {
-            let link = &scene.topology.links[scene.layout.routes[*at].link];
-            *label_rows(link, label).end() + 1
-        });
-        ends.fold(scene.layout.height, i32::max)
+    /// The rows of the graph in the frame, with no border.
+    fn graph_rows(shown: &Shown, size: Size) -> Vec<String> {
+        let first = 1 + usize::from(BOX_PADDING.top);
+        let count = usize::try_from(window(size, None).1).expect("the window has rows");
+        let rows = frame(shown, size).into_iter().skip(first).take(count);
+        rows.map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect()
+    }
+
+    /// The last row of the drawing, as a window that holds all of it shows it.
+    fn last_drawn(shown: &Shown, width: i32) -> String {
+        let mut rows = graph_rows(shown, (width, 500)).into_iter();
+        rows.rfind(|row| !row.is_empty())
+            .expect("the graph draws something")
     }
 
     #[test]
@@ -688,9 +703,9 @@ mod tests {
             for peer in 0..peers {
                 shown.set_selected(Some(peer));
                 shown.scroll(size, i32::MAX / 2);
-                let scene = shown.scene(size);
-                let lowest = lowest_row(&scene);
-                assert_eq!(scene.offset + height, lowest, "{peers} peers, {peer}");
+                let bottom = graph_rows(&shown, size).pop();
+                let drawn = last_drawn(&shown, size.0);
+                assert_eq!(bottom, Some(drawn), "{peers} peers, {peer}");
             }
         }
     }
@@ -754,9 +769,9 @@ mod tests {
                 put(&shown, all.clone());
                 shown.set_selected(peers.checked_sub(1));
                 shown.scroll(size, i32::MAX / 2);
-                let scene = shown.scene(size);
-                let end = scene.offset + window(size, None).1;
-                assert!(lowest_row(&scene) <= end, "{peers} peers, {size:?}");
+                let drawn = last_drawn(&shown, width);
+                let rows = graph_rows(&shown, size);
+                assert!(rows.contains(&drawn), "{peers} peers, {size:?}: {rows:?}");
                 shown.top.set(0);
             }
         }
@@ -828,6 +843,125 @@ mod tests {
             for width in [80, 160] {
                 assert_no_first_link_moves_a_card(&all, width);
             }
+        }
+    }
+
+    /// The row and the column of each nickname that the frame of the graph shows.
+    fn nicknames(shown: &Shown, size: Size) -> Vec<(usize, usize, String)> {
+        let first = 1 + usize::from(BOX_PADDING.top);
+        let count = usize::try_from(window(size, None).1).expect("the window has rows");
+        let rows = frame(shown, size).into_iter().enumerate();
+        let mut found = Vec::new();
+        for (row, line) in rows.skip(first).take(count) {
+            let starts = line.match_indices('<');
+            found.extend(starts.map(|(at, _)| {
+                let column = line[..at].chars().count();
+                let name = line[at..].split('>').next().unwrap_or_default();
+                (row, column, name.to_owned())
+            }));
+        }
+        found
+    }
+
+    /// A change of the gossip or of the view that brings and takes no node.
+    type Change = fn(&Shown, &Topology, Size);
+
+    fn changed(shown: &Shown, all: &Topology, change: fn(&mut Topology)) {
+        let mut topology = all.clone();
+        change(&mut topology);
+        put(shown, topology);
+    }
+
+    fn esc(shown: &Shown, size: Size) {
+        let key = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let flow = on_event(shown, &key, size);
+        assert_eq!(flow, ControlFlow::Continue(()), "the screen is still there");
+    }
+
+    const CHANGES: [(&str, Change); 7] = [
+        ("the names go", |shown, _, size| esc(shown, size)),
+        ("the links end", |shown, all, _| {
+            changed(shown, all, |topology| topology.links.clear());
+        }),
+        ("the last link ends", |shown, all, _| {
+            changed(shown, all, |topology| {
+                topology.links.truncate(topology.links.len() - 1);
+            });
+        }),
+        ("the tasks end", |shown, all, _| {
+            changed(shown, all, |topology| topology.tasks.clear());
+        }),
+        ("a place is not known", |shown, all, _| {
+            changed(shown, all, |topology| {
+                topology.links.iter_mut().for_each(|link| link.place = None);
+            });
+        }),
+        ("a path changes", |shown, all, _| {
+            changed(shown, all, |topology| {
+                let links = topology.links.iter_mut();
+                links.for_each(|link| link.path = Path::Multihop);
+            });
+        }),
+        (
+            "the graph fills the window and goes back",
+            |shown, _, size| {
+                shown.show_full(Some(Kind::Topology));
+                frame(shown, size);
+                shown.show_full(None);
+            },
+        ),
+    ];
+
+    /// At the end of a scroll, with `peer` selected, no change moves a nickname.
+    fn assert_the_end_stays(all: &Topology, peer: usize, size: Size) -> usize {
+        let mut seen = 0;
+        for (what, change) in CHANGES {
+            let shown = Shown::new(all.clone(), Mock::default());
+            shown.set_selected(Some(peer));
+            shown.scroll(size, i32::MAX / 2);
+            let still = nicknames(&shown, size);
+            seen += still.len();
+            change(&shown, all, size);
+            assert_eq!(nicknames(&shown, size), still, "{what}, {peer}, {size:?}");
+            // And back, as with a link that flaps.
+            put(&shown, all.clone());
+            assert_eq!(nicknames(&shown, size), still, "{what} and back, {peer}");
+        }
+        seen
+    }
+
+    /// [`assert_the_end_stays`] with each peer selected, and the nicknames that it saw.
+    fn assert_each_end_stays(all: &Topology, size: Size) -> usize {
+        let peers = 0..all.peers.len();
+        peers
+            .map(|peer| assert_the_end_stays(all, peer, size))
+            .sum()
+    }
+
+    #[test]
+    fn no_change_moves_a_card_at_the_end_of_a_scroll() {
+        let mut seen = 0;
+        for peers in [2, 3, 5, 9] {
+            let all = mock::at(50, peers);
+            for size in [(80, 24), (80, 33), (80, 40), (160, 24), (160, 40)] {
+                seen += assert_each_end_stays(&all, size);
+            }
+        }
+        assert!(seen > 0, "no end has a nickname to look at: {seen}");
+    }
+
+    /// The empty rows that a node leaves behind may stay until the user scrolls.
+    #[test]
+    fn a_scroll_after_a_node_leaves_shows_the_graph_at_once() {
+        let size = (80, 24);
+        let shown = shown_at(50);
+        set_story(&shown, 50, 9);
+        shown.scroll(size, i32::MAX / 2);
+        for peers in [5, 3, 2, 1] {
+            set_story(&shown, 50, peers);
+            shown.scroll(size, -super::SCROLL);
+            let rows = graph_rows(&shown, size);
+            assert!(rows.iter().any(|row| !row.is_empty()), "{peers}: {rows:?}");
         }
     }
 
