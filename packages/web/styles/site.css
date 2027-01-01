@@ -7,9 +7,6 @@
   /* The colour of the site: the hero and the mascot, and nothing else. A new place
      for it is a decision, so it names this one. --accent is neutral. */
   --brand: rgb(255 208 0);
-  --bg: rgb(0 0 0);
-  --bg2: rgb(30 30 33);
-  --bg3: rgb(46 46 50);
   --accent: var(--label);
   --accent-hover: rgb(218 218 222);
   --accent-press: rgb(190 190 196);
@@ -20,7 +17,6 @@
   --link: var(--blue);
   --link-line: color-mix(in srgb, var(--link) 50%, transparent);
   --selection: var(--gray2);
-  --label2: rgb(235 235 245 / 0.68);
   /* glass casts no shadow; not `none`, which voids the edge listed with it */
   --glass-shadow: 0 0 transparent;
   /* where the bar and the gap under it end: side lists and links to a heading start here */

@@ -11,9 +11,9 @@
  */
 :root:root {
   color-scheme: dark;
-  --bg: #1e1e21;
+  --bg: #1c1c1e;
   --bg-sunken: #000000;
-  --bg-raised: #2e2e32;
+  --bg-raised: #2c2c2e;
   --bg-selected: #636366;
   --fg: #ffffff;
   --fg-muted: #b9b9c0;
