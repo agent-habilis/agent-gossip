@@ -1,6 +1,7 @@
 //! The state of the full-screen view, its keys and its mouse.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -62,6 +63,24 @@ struct Press {
     row: i32,
 }
 
+/// What may move a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bounds {
+    /// The keys of the peers, in one order for each snapshot.
+    nodes: BTreeSet<String>,
+    size: Size,
+}
+
+impl Bounds {
+    fn new(topology: &Topology, size: Size) -> Self {
+        let peers = topology.peers.iter();
+        Self {
+            nodes: peers.map(|peer| peer.key.clone()).collect(),
+            size,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Shown {
     topology: Signal<Rc<Topology>>,
@@ -86,6 +105,9 @@ struct Shown {
     notice: Signal<Option<&'static str>>,
     /// Where the cards are, from one snapshot to the next.
     placement: Rc<RefCell<Option<Placement>>>,
+    /// The nodes and the size of the last scene. A change of one of them may move the cards, and
+    /// so it also brings a scroll back to the end of the drawing.
+    laid: Rc<RefCell<Option<Bounds>>>,
 }
 
 impl Shown {
@@ -102,6 +124,7 @@ impl Shown {
             dragged: Signal::new(false),
             notice: Signal::new(None),
             placement: Rc::default(),
+            laid: Rc::default(),
         }
     }
 
@@ -155,6 +178,21 @@ impl Shown {
             notice,
         };
         Scene::new(topology, view, size, &mut self.placement.borrow_mut())
+    }
+
+    /// The scene that the screen draws. It writes the scroll only when the nodes or the size
+    /// changed since the last one.
+    fn drawn_scene(&self, topology: Rc<Topology>, view: Viewpoint, size: Size) -> Scene {
+        let mut scene = Scene::new(topology, view, size, &mut self.placement.borrow_mut());
+        let bounds = Bounds::new(&scene.topology, size);
+        let last = self.laid.replace(Some(bounds.clone()));
+        let is_new = last.is_some_and(|last| last != bounds);
+        if is_new && scene.scrolled > scene.travel {
+            scene.offset -= scene.scrolled - scene.travel;
+            scene.scrolled = scene.travel;
+            self.top.set(scene.travel);
+        }
+        scene
     }
 
     /// The rows that the user has scrolled, and the rows that the user can scroll.
@@ -599,12 +637,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
                     switches,
                     notice,
                 };
-                let scene = Scene::new(
-                    topology,
-                    view,
-                    size.get(),
-                    &mut shown.placement.borrow_mut(),
-                );
+                let scene = shown.drawn_scene(topology, view, size.get());
                 yield Step::View(scene.view(size.get(), shown.tick.get()));
             }
         },
@@ -957,6 +990,35 @@ mod tests {
     }
 
     /// The empty rows that a node leaves behind may stay until the user scrolls.
+    #[test]
+    fn a_node_that_leaves_or_a_new_size_brings_the_scroll_back_to_the_drawing() {
+        let size = (80, 24);
+        for peers in [5, 3, 2, 1] {
+            let shown = shown_at(50);
+            set_story(&shown, 50, 9);
+            shown.scroll(size, i32::MAX / 2);
+            frame(&shown, size);
+            set_story(&shown, 50, peers);
+            let bottom = graph_rows(&shown, size).pop();
+            let drawn = last_drawn(&shown, size.0);
+            assert_eq!(bottom, Some(drawn), "{peers} peers, no key pressed");
+        }
+        for height in [26, 33, 50, 70] {
+            let shown = shown_at(50);
+            shown.scroll(size, i32::MAX / 2);
+            frame(&shown, size);
+            let drawn = last_drawn(&shown, size.0);
+            let rows = graph_rows(&shown, (size.0, height));
+            assert!(rows.contains(&drawn), "height {height}: {rows:?}");
+            let written = shown.top.peek();
+            let scrolled = shown.view((size.0, height)).0;
+            assert_eq!(
+                written, scrolled,
+                "height {height}: the scroll is written back"
+            );
+        }
+    }
+
     #[test]
     fn a_scroll_after_a_node_leaves_shows_the_graph_at_once() {
         let size = (80, 24);
