@@ -15,7 +15,7 @@ export const Install = () => (
       <code class="mono" id="command">
         <span class="command-part">brew install</span> agent-habilis/tap/agent-gossip <span class="command-part">&amp;&amp; agent-gossip plug</span>
       </code>
-      <button class="btn btn--primary btn--lg copy" type="button" dataset={{ copy: INSTALL }} attrs={{ hidden: true }}>
+      <button class="btn btn--lg copy" type="button" dataset={{ copy: INSTALL }} attrs={{ hidden: true }}>
         <Icon name="copy" />
         <span class="copy-label">Copy</span>
       </button>
