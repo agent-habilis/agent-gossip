@@ -2,6 +2,7 @@
 // as landing/components/{site-bar,footer}.tsx, which are visage-dom.
 import { DOCS, EXTERNAL, HOME, SIBLINGS } from '@/landing/links'
 import { Search } from './Search'
+import { SideList } from './SideList'
 import { SiteMenu } from './SiteMenu'
 
 export interface SideNavItem {
@@ -31,28 +32,11 @@ export function SiteNav({ docsPage }: { docsPage?: string }) {
   )
 }
 
-function SideLink({ item }: { item: SideNavItem }) {
-  return (
-    <a className="pill" href={item.href} aria-current={item.current ? 'page' : undefined}>
-      {item.label}
-    </a>
-  )
-}
-
 export function SideNav({ title, items, search }: { title: string; items: SideNavItem[]; search?: boolean }) {
   return (
     <div className="docs-side">
       {search && <Search />}
-      <nav className="sidebar" aria-label={title}>
-        <h2 className="eyebrow">{title}</h2>
-        <ul>
-          {items.map((item) => (
-            <li key={item.href}>
-              <SideLink item={item} />
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <SideList title={title} items={items} />
     </div>
   )
 }

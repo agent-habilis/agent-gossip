@@ -14,12 +14,16 @@
 }
 /* above the article, over which the search results open */
 .docs-side { z-index: 20; display: flex; flex-direction: column; gap: var(--gap); }
-.sidebar { display: grid; gap: var(--space-2); min-height: 0; overflow-y: auto; padding: var(--space-3) var(--inset); border-radius: var(--radius-lg); background: var(--bg2); }
+.sidebar { min-height: 0; overflow-y: auto; }
 .toc { overflow-y: auto; }
-.sidebar h2 { padding-inline: var(--space-3); }
-.sidebar ul, .toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
-.sidebar .pill { display: flex; justify-content: flex-start; width: 100%; padding-inline: var(--space-3); color: var(--text-quiet); font-weight: var(--weight-body); }
-.sidebar .pill[aria-current="page"] { background: var(--fill3); color: var(--text-strong); font-weight: 600; }
+.toc ul { grid-template-columns: minmax(0, 1fr); display: grid; gap: 2px; }
+/* One line down the left, white at the open page. The rows touch, so it is unbroken. */
+.sidebar a { display: block; padding: 7px 16px; border-left: 2px solid var(--separator); color: var(--text-quiet); font-size: var(--size-body); line-height: 21px; text-decoration: none; overflow-wrap: break-word; }
+.sidebar a[aria-current] { border-color: var(--label); color: var(--text-strong); font-weight: 600; }
+/* inside: the list scrolls, and cuts what is out of it */
+.sidebar a:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { .sidebar a:hover { color: var(--text-strong); } }
+@media (forced-colors: active) { .sidebar a[aria-current] { border-color: Highlight; } }
 .toc { grid-column: 3; display: grid; gap: var(--space-3); font-size: var(--size-label); }
 .toc a { display: block; padding: 5px var(--space-3); border-left: 2px solid var(--separator); color: var(--text-quiet); text-decoration: none; }
 .toc a:hover { border-color: var(--label); color: var(--text-strong); }
@@ -164,9 +168,8 @@
 .clip { margin-bottom: var(--space-5); }
 
 .pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-7); }
-/* a post title can be any length: its button and its list entries wrap */
-:is(.pager .btn, .sidebar .pill) { max-width: 100%; height: auto; padding-block: var(--space-2); white-space: normal; text-align: left; line-height: 1.35; min-height: var(--control); border-radius: calc(var(--control) / 2); }
-.pager .btn { min-height: var(--control-lg); border-radius: calc(var(--control-lg) / 2); }
+/* a title can be any length: its button wraps */
+.pager .btn { max-width: 100%; height: auto; min-height: var(--control-lg); padding-block: var(--space-2); border-radius: calc(var(--control-lg) / 2); white-space: normal; text-align: left; line-height: 1.35; }
 
 /* ---- search ---- */
 .docs-search { position: relative; }
