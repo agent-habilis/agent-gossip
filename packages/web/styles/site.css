@@ -97,14 +97,9 @@ a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 .i-arrow-right { --i: url("/icons/arrow-right.svg"); }
 .i-book-open { --i: url("/icons/book-open.svg"); }
 .i-brain { --i: url("/icons/brain.svg"); }
-.i-check { --i: url("/icons/check.svg"); }
 .i-copy { --i: url("/icons/copy.svg"); }
 .i-database { --i: url("/icons/database.svg"); }
-.i-file { --i: url("/icons/file.svg"); }
-.i-folder { --i: url("/icons/folder.svg"); }
-.i-folder-open { --i: url("/icons/folder-open.svg"); }
 .i-git-branch { --i: url("/icons/git-branch.svg"); }
-.i-info { --i: url("/icons/info.svg"); }
 .i-key-round { --i: url("/icons/key-round.svg"); }
 .i-lock { --i: url("/icons/lock.svg"); }
 .i-map-pin { --i: url("/icons/map-pin.svg"); }
@@ -116,5 +111,4 @@ a:not([class]) { color: var(--yellow); text-underline-offset: 0.15em; }
 .i-puzzle { --i: url("/icons/puzzle.svg"); }
 .i-search { --i: url("/icons/search.svg"); }
 .i-trending-up { --i: url("/icons/trending-up.svg"); }
-.i-triangle-alert { --i: url("/icons/triangle-alert.svg"); }
 .i-x { --i: url("/icons/x.svg"); }

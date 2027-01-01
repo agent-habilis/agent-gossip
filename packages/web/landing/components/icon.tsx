@@ -11,7 +11,6 @@ export type IconName =
   | 'puzzle'
   | 'monitor-smartphone'
   | 'copy'
-  | 'check'
   | 'book-open'
   | 'git-branch'
 
