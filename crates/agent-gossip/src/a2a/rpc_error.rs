@@ -11,6 +11,7 @@ use super::extensions::{
 use super::task_record::{self, TaskRecord, TaskRole};
 use super::{TaskId, TaskState};
 use crate::a2a::a2a_app::A2aApp;
+use crate::a2a::app_clock;
 use crate::a2a::broadcast_params::{
     BroadcastParams, FailureLog, StatusEcho, emit_task_status, log_pending, send_broadcast,
 };
@@ -370,7 +371,7 @@ pub(crate) async fn cancel_task(
     // If the leg is not delivered, a repeated cancel is refused: the task is over.
     // The owed end mends the loss instead: when the worker syncs, or beats on the
     // task that this node canceled, the cancel is sent again with its seq.
-    task_record::record_own_cancel(&mut app.tasks, task_id, std::time::Instant::now());
+    task_record::record_own_cancel(&mut app.tasks, task_id, app_clock::now());
     if let Some(peer_key) = app.tasks.get(task_id).map(|rec| rec.peer_key) {
         app.unconfirmed_cancels
             .add(task_id.clone(), peer_key, first_leg);

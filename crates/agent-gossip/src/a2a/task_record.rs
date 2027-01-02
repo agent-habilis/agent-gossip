@@ -38,7 +38,9 @@ use crate::a2a::task_phase::{PhaseLeg, TaskEnd, TaskPhase};
 use crate::a2a::tuning::{
     task_checkin_secs, task_keepalive_secs, task_skill_silence_max_secs, task_timeout_secs,
 };
-use crate::a2a::{broadcast_params, tuning};
+#[cfg(test)]
+use crate::a2a::two_members;
+use crate::a2a::{app_clock, broadcast_params, tuning};
 use crate::emission;
 use crate::output_event::{CheckinNotice, GapNotice, LegNews, OverdueNotice};
 
@@ -551,7 +553,7 @@ fn facts_of_frame(frame: &Authored, mine: bool, now: Instant) -> Option<Facts> {
 
 /// The phase leg that an own status or result frame carries; `None` for any other frame.
 pub(crate) fn own_phase_leg(frame: &Authored) -> Option<PhaseLeg> {
-    let facts = facts_of_frame(frame, true, Instant::now())?;
+    let facts = facts_of_frame(frame, true, app_clock::now())?;
     let wait = facts
         .checkin
         .as_ref()
@@ -561,7 +563,7 @@ pub(crate) fn own_phase_leg(frame: &Authored) -> Option<PhaseLeg> {
 
 /// The seq of an own frame that carries a result; `None` for any other frame.
 pub(crate) fn own_result_seq(frame: &Authored) -> Option<u64> {
-    facts_of_frame(frame, true, Instant::now())
+    facts_of_frame(frame, true, app_clock::now())
         .filter(|facts| facts.kind == LegKind::Artifact)?
         .seq
 }
@@ -860,7 +862,7 @@ fn owes_end(rec: &TaskRecord) -> bool {
 
 /// Whether `frame` ends its task.
 pub(crate) fn is_end_leg(frame: &Authored) -> bool {
-    facts_of_frame(frame, false, Instant::now())
+    facts_of_frame(frame, false, app_clock::now())
         .is_some_and(|facts| matches!(facts.kind, LegKind::Status(state) if state.is_terminal()))
 }
 
@@ -1026,7 +1028,11 @@ const SKEW_FLOOR_SECS: u64 = 120;
 /// Whether something sent at `sent_at` is older than one idle timeout, so that a relay could be
 /// replaying it, or ahead of our clock, so that it would pin the order of what comes after it.
 pub(crate) fn clock_skew(sent_at: UnixSecs) -> Option<ClockSkew> {
-    skew_between(sent_at, UnixSecs::now(), task_timeout_secs())
+    #[cfg(test)]
+    let now = UnixSecs::now() + two_members::frame_age();
+    #[cfg(not(test))]
+    let now = UnixSecs::now();
+    skew_between(sent_at, now, task_timeout_secs())
 }
 
 /// [`clock_skew`] for a given `now` and idle timeout `timeout_secs`.
@@ -1185,7 +1191,7 @@ pub(crate) fn tick_checkins(app: &mut A2aApp) {
     let (overdue, reminders) = due_checkins(
         &mut app.tasks,
         Duration::from_secs(task_checkin_secs()),
-        Instant::now(),
+        app_clock::now(),
     );
     for notice in &overdue {
         app.output.task_overdue(notice);
@@ -1834,7 +1840,7 @@ pub(crate) async fn send_owed_ends(
             },
         );
         if leg.state == TaskState::Canceled {
-            let sent_at = Instant::now();
+            let sent_at = app_clock::now();
             if let Some(sent) = deliver_status(state, context, peer_key, &update).await {
                 app.note_sent_ref(&sent.0, peer_key);
                 app.unconfirmed_cancels.note_resent(task_id, sent, sent_at);
@@ -1886,7 +1892,7 @@ pub(crate) async fn tick_task_sweep(
     context: &HandlerCtx<'_>,
     out: &emission::Output,
 ) {
-    let now = Instant::now();
+    let now = app_clock::now();
     let timeout = Duration::from_secs(task_timeout_secs());
     // Before the reap, which forgets what is missing.
     let wait = timeout.min(Duration::from_secs(task_keepalive_secs()));
@@ -2042,7 +2048,7 @@ pub(crate) fn fail_tasks_for_departed_peer(
     (peer_key, ending): (&AuthorKey, &HashSet<TaskId>),
     out: &emission::Output,
 ) {
-    let now = Instant::now();
+    let now = app_clock::now();
     for (task_id, rec) in in_opening_order(tasks) {
         let outlives_the_left = ending.contains(task_id) || rec.phase == TaskPhase::Approved;
         if rec.peer_key == *peer_key && !rec.phase.is_ended() && !outlives_the_left {
@@ -2064,7 +2070,7 @@ pub(crate) async fn tick_task_keepalive(
     /// `(task_id, peer, state, what the beat adds)` for one keepalive-due task.
     type KeepaliveDue = (TaskId, AuthorKey, TaskState, BeatExtras);
 
-    let now = Instant::now();
+    let now = app_clock::now();
     let cadence = Duration::from_secs(task_keepalive_secs());
     let mut quiet = in_opening_order(&mut app.tasks);
     quiet.retain(|(_, rec)| rec.should_keepalive(now, cadence));
@@ -2084,7 +2090,7 @@ pub(crate) async fn tick_task_keepalive(
         );
         let sent = broadcast_status(state, context, &peer_key, &update).await;
         if sent && let Some(rec) = app.tasks.get_mut(&task_id) {
-            let sent_at = Instant::now();
+            let sent_at = app_clock::now();
             rec.last_activity = sent_at;
             rec.last_sent = sent_at;
         }

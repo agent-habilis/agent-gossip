@@ -23,8 +23,8 @@ use crate::a2a::seq_ledger::SeqVerdict;
 use crate::a2a::session_request::SessionRequest;
 use crate::a2a::task_record::TaskRecord;
 use crate::a2a::{
-    TaskId, TaskState, Waiting, WorkerLeg, broadcast_params, ipc_command, rpc_error, served,
-    status_update_params, task_record, tuning, wire,
+    TaskId, TaskState, Waiting, WorkerLeg, app_clock, broadcast_params, ipc_command, rpc_error,
+    served, status_update_params, task_record, tuning, wire,
 };
 use crate::cli::bell;
 use crate::emission;
@@ -93,7 +93,7 @@ impl NodeApp for A2aApp {
         state: &mut EventLoopState,
         context: &HandlerCtx<'_>,
     ) {
-        if self.queue_sync_cancels(peer, Instant::now()) > 0 {
+        if self.queue_sync_cancels(peer, app_clock::now()) > 0 {
             task_record::send_owed_ends(state, self, context).await;
         }
     }
@@ -693,7 +693,7 @@ fn handle_task_leg(
                 peer: Some(&message.author),
                 source: task_record::LegSource::Frame(message),
                 mine: false,
-                now: Instant::now(),
+                now: app_clock::now(),
             },
         );
         replay = !applied.news;
@@ -922,7 +922,7 @@ async fn handle_a2a_req(
             // The ask has no reply: the requester parks no waiter and asks again on
             // its next tick, and a reply is a sealed, signed, directed frame that
             // costs this node as much as the ask costs the requester.
-            if app.repair_budget.admit(requester_key, Instant::now()) {
+            if app.repair_budget.admit(requester_key, app_clock::now()) {
                 let resent = resend_cached_shards(&group, &missing, &requester_key, state).await;
                 #[cfg(feature = "adversarial")]
                 app.note_shards_resent(resent);
@@ -1321,7 +1321,7 @@ fn ingest_remote_message(
         news,
         label,
         brief,
-    } = apply_remote_leg(payload, request, app, Instant::now())?;
+    } = apply_remote_leg(payload, request, app, app_clock::now())?;
     let approval = (news && approves).then(|| Approval {
         label: label.clone(),
         brief,

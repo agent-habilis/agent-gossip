@@ -36,8 +36,8 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, app_clock, broadcast_params, node,
+    task_record, tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
@@ -302,6 +302,11 @@ fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<QueuedLeg> {
 }
 
 impl A2aApp {
+    #[cfg(test)]
+    pub(crate) fn queued_legs(&self) -> usize {
+        self.own_legs.values().map(VecDeque::len).sum()
+    }
+
     /// Build a detached a2a-application state (a silent sink, no surfacing tap)
     /// — for unit tests that drive handlers without a live event loop.
     #[cfg(test)]
@@ -353,7 +358,7 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            repair_budget: RepairBudget::new(app_clock::now()),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]
@@ -933,7 +938,7 @@ impl A2aApp {
                 task_id: &returned.id,
                 peer_key,
                 snapshot: returned.snapshot,
-                now: Instant::now(),
+                now: app_clock::now(),
                 answers_latest,
             },
         );
