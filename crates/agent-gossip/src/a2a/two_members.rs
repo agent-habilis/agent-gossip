@@ -100,6 +100,7 @@ struct Pending {
     reply: Reply,
     content: Option<usize>,
     act: Act,
+    leg: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,12 @@ struct Content {
 
 /// 1 frame whose order against a cancel matters. The times are places in 1 order of all sends and
 /// arrivals; 0 means not sent.
+#[derive(Clone, Copy, PartialEq)]
+enum Failure {
+    NotDelivered,
+    NotConfirmed,
+}
+
 struct Leg {
     content: Option<usize>,
     act: Act,
@@ -140,6 +147,8 @@ struct Leg {
     after_goodbye: bool,
     /// W had a reason to refuse this text when it arrived, so its agent does not hear it.
     refusable: bool,
+    /// What the agent that sent this frame was told, when its send failed.
+    failed: Option<Failure>,
 }
 
 struct Member {
@@ -212,6 +221,11 @@ struct World {
     brief_answer: BriefAnswer,
     /// The place of the arrival of the brief at W, in the order of the legs.
     brief_at: Option<u32>,
+    brief_failed: bool,
+    /// A rejection of W arrived at I while I held a question or a result of W.
+    rejection_met_open_word: Option<u32>,
+    /// Since when each side holds the task as approved.
+    approved_since: [Option<Instant>; 2],
     mix: Mix,
     trace: Vec<String>,
     violations: Vec<Violation>,
@@ -255,6 +269,9 @@ impl World {
             rough: false,
             brief_answer: BriefAnswer::NotSent,
             brief_at: None,
+            brief_failed: false,
+            rejection_met_open_word: None,
+            approved_since: [None, None],
             mix: Mix::Any,
             trace: Vec::new(),
             violations: Vec::new(),
@@ -409,6 +426,9 @@ impl World {
             let answered = self.pending.remove(index);
             let line = match answer {
                 Ok(body) => {
+                    // A brief that left and got no answer comes back as a task, with no error.
+                    let brief = answered.leg.is_none() && answered.act == Act::FollowUp;
+                    self.brief_failed |= brief && body.contains("mesh:unconfirmed");
                     self.count(format!("accepted {:?}", answered.act));
                     format!("ok {:?} {body}", answered.act)
                 }
@@ -419,6 +439,15 @@ impl World {
     }
 
     fn refusal(&mut self, answered: &Pending, error: &str) -> String {
+        if let Some(leg) = answered.leg {
+            self.legs[leg].failed = Some(if error.contains("not delivered") {
+                Failure::NotDelivered
+            } else {
+                Failure::NotConfirmed
+            });
+        } else if answered.content.is_none() && answered.act == Act::FollowUp {
+            self.brief_failed = true;
+        }
         if let Some(content) = answered.content
             && !self.members[answered.side].gone
         {
@@ -465,6 +494,14 @@ impl World {
         let app = &self.members[side].app;
         let open = app.tasks.get(id).map(TaskRecord::state);
         open.or_else(|| app.closed_tasks.get(id).map(ClosedTask::state))
+    }
+
+    fn holds_an_open_word(&self) -> bool {
+        let record = self
+            .task
+            .as_ref()
+            .and_then(|id| self.members[INITIATOR].app.tasks.get(id));
+        record.is_some_and(|record| matches!(record.phase, TaskPhase::Asked | TaskPhase::InReview))
     }
 
     fn approved(&self, side: usize) -> bool {
@@ -526,12 +563,6 @@ impl World {
             self.contents.len() - 1
         });
         let (reply, request) = request_of(act, task_id, &marker);
-        self.pending.push(Pending {
-            side,
-            reply,
-            content,
-            act,
-        });
         let tracked = matches!(
             act,
             Act::Cancel | Act::Approve | Act::FollowUp | Act::CheckIn | Act::Waiting
@@ -545,8 +576,16 @@ impl World {
                 marker: marker.clone(),
                 after_goodbye: false,
                 refusable: false,
+                failed: None,
             });
             self.legs.len() - 1
+        });
+        self.pending.push(Pending {
+            side,
+            reply,
+            content,
+            act,
+            leg: self.sending,
         });
         self.ask(side, request).await;
         true
@@ -573,6 +612,7 @@ impl World {
             reply: Reply::Call(reply),
             content: None,
             act: Act::FollowUp,
+            leg: None,
         });
         self.trace.push(" 1  I  brief".to_owned());
         self.ask(INITIATOR, request).await;
@@ -709,7 +749,8 @@ impl World {
         self.rough = true;
         self.count("peer: partition");
         self.line("    partition");
-        for frame in &mut self.flight {
+        // A frame whose send said "delivered" is in the inbox of the peer: no partition takes it.
+        for frame in self.flight.iter_mut().filter(|frame| !frame.must_arrive) {
             frame.lost |= frame.bytes.take().is_some();
         }
     }
@@ -739,6 +780,10 @@ impl World {
         if let Some(leg) = self.flight[index].leg {
             self.order += 1;
             self.legs[leg].arrived = Some(self.order);
+            if to == INITIATOR && self.legs[leg].act == Act::Rejected {
+                let met = self.holds_an_open_word().then_some(self.order);
+                self.rejection_met_open_word = self.rejection_met_open_word.or(met);
+            }
             self.legs[leg].refusable =
                 to == WORKER && !self.members[1 - to].gone && self.refuses(leg);
             self.legs[leg].after_goodbye = self.members[1 - to].gone && !self.members[to].gone;

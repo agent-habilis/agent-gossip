@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use tokio::time::Instant;
 
 use super::{
-    Act, BriefAnswer, ContentKind, EndOfI, Event, INITIATOR, Leg, SIDES, TASK_TIMEOUT, Violation,
-    WORKER, World, end_of, side_of,
+    Act, BriefAnswer, ContentKind, EndOfI, Event, Failure, INITIATOR, Leg, SIDES, TASK_TIMEOUT,
+    Violation, WORKER, World, end_of, side_of,
 };
 use crate::a2a::TaskState;
 
@@ -44,6 +44,9 @@ impl World {
             self.diverged_at = self.step;
         }
         for side in [INITIATOR, WORKER] {
+            if self.approved(side) {
+                self.approved_since[side].get_or_insert_with(Instant::now);
+            }
             if let (Some(end), Some(state)) = (self.ended[side], now[side])
                 && end != state
             {
@@ -80,8 +83,9 @@ impl World {
             })
     }
 
-    fn judge_timeout_of_an_approval(&mut self, side: usize) {
-        if side == INITIATOR && self.left_at(Act::Cancel).is_none() {
+    pub(super) fn judge_timeout_of_an_approval(&mut self, side: usize) {
+        let due = self.approved_since[side].is_some_and(|since| since.elapsed() >= TASK_TIMEOUT);
+        if side == INITIATOR && self.left_at(Act::Cancel).is_none() && due {
             self.count("known: an_approved_task_meets_the_timeout");
             return;
         }
@@ -91,12 +95,47 @@ impl World {
         });
     }
 
-    /// Whether `side` was told, after `since`, something that names a doubt about the task.
-    fn told(&self, side: usize, since: usize) -> bool {
-        self.members[side]
-            .log
+    fn initiator_ended(&self) -> bool {
+        let now = self.state(INITIATOR);
+        self.ended[INITIATOR].is_some() || now.is_some_and(TaskState::is_terminal)
+    }
+
+    /// Whether a `task_gap` of `side`, after `since`, holds each of `parts`.
+    fn told_of_a_gap(&self, side: usize, since: usize, parts: &[&str]) -> bool {
+        self.members[side].log.iter().any(|(step, line)| {
+            *step >= since
+                && line.contains("task_gap")
+                && parts.iter().all(|part| line.contains(part))
+        })
+    }
+
+    /// Whether I holds a `task_gap` that names a content of this kind.
+    fn gap_names(&self, kind: ContentKind) -> bool {
+        let states: &[&str] = match kind {
+            ContentKind::Result => &["\"review\":true"],
+            ContentKind::Question => &["\"state\":\"input-required\""],
+            ContentKind::End => &[
+                "\"state\":\"completed\"",
+                "\"state\":\"failed\"",
+                "\"state\":\"rejected\"",
+                "\"state\":\"canceled\"",
+            ],
+        };
+        states
             .iter()
-            .any(|(step, line)| *step >= since && names_a_doubt(line))
+            .any(|state| self.told_of_a_gap(INITIATOR, 0, &[state]))
+    }
+
+    /// Whether the last leg of `from` that can move the task never arrived, and its agent knows.
+    fn last_move_failed(&self, from: usize) -> bool {
+        let moves = self.legs.iter().filter(|leg| {
+            side_of(leg.act) == from
+                && leg.left > 0
+                && !matches!(leg.act, Act::CheckIn | Act::Waiting | Act::Read)
+        });
+        moves
+            .max_by_key(|leg| leg.left)
+            .is_some_and(|leg| leg.arrived.is_none() && leg.failed.is_some())
     }
 
     /// Whether the frame of this content and a cancel crossed: the cancel left I before the frame
@@ -172,9 +211,17 @@ impl World {
         {
             return None;
         }
+        // The cancel PR removes this mark: I then takes a rejection in each open phase. It is for
+        // these 2 ends only, after a rejection that met a question or a result at I.
+        if states[WORKER] == Some(TaskState::Rejected)
+            && self.timed_out(INITIATOR)
+            && self.rejection_met_open_word.is_some()
+        {
+            return Some("a_rejection_meets_a_word_with_no_verdict");
+        }
         let approval = self.left_at(Act::Approve);
         if let Some(cancel) = self.left_at(Act::Cancel) {
-            let follows = approval.is_some_and(|approval| approval < cancel);
+            let follows = self.approval_reached_w_before(cancel);
             return (follows && states[WORKER] == Some(TaskState::Completed))
                 .then_some("a_cancel_follows_an_approval");
         }
@@ -188,10 +235,26 @@ impl World {
         {
             return None;
         }
-        Some(if approval.is_some() {
-            "an_approved_task_meets_the_timeout"
-        } else {
-            "a_timeout_cancel_crosses_an_end"
+        // A refused approval approves nothing: the task of W has another end.
+        Some(
+            if approval.is_some() && states[WORKER] == Some(TaskState::Completed) {
+                "an_approved_task_meets_the_timeout"
+            } else {
+                "a_timeout_cancel_crosses_an_end"
+            },
+        )
+    }
+
+    /// Whether an approval that left before the cancel at `cancel` reached W before that cancel.
+    fn approval_reached_w_before(&self, cancel: u32) -> bool {
+        let mut cancels = self.legs.iter().filter(|leg| leg.act == Act::Cancel);
+        let canceled_at = cancels
+            .find(|leg| leg.left == cancel)
+            .and_then(|leg| leg.arrived);
+        let in_time = |at| canceled_at.is_none_or(|canceled| at < canceled);
+        self.legs.iter().any(|leg| {
+            let sent_first = leg.act == Act::Approve && leg.left > 0 && leg.left < cancel;
+            sent_first && !leg.refusable && leg.arrived.is_some_and(in_time)
         })
     }
 
@@ -360,11 +423,13 @@ impl World {
                 let newer = self.legs.iter().any(|other| {
                     other.act == Act::Result
                         && other.left > 0
+                        && !(other.failed.is_some() && other.arrived.is_none())
                         && other.arrived.is_none_or(|at| approval < at)
                 });
                 newer
                     || self.asks_a_question()
-                    || self.state(WORKER) != Some(TaskState::InputRequired)
+                    || (self.state(WORKER) != Some(TaskState::InputRequired)
+                        && !self.result_without_a_verdict(leg))
                     || self.ends_now()
             }
             Act::CheckIn
@@ -378,6 +443,32 @@ impl World {
             | Act::Cancel
             | Act::Read => false,
         }
+    }
+
+    /// The record of W takes a result that has no verdict when the next message of I comes. Here
+    /// that message is `approval`, so the approval is for this result.
+    fn result_without_a_verdict(&self, approval: usize) -> bool {
+        let taken_before = |left: u32| {
+            self.legs.iter().enumerate().any(|(index, leg)| {
+                index != approval
+                    && matches!(leg.act, Act::FollowUp | Act::Approve)
+                    && leg.arrived.is_some_and(|at| left < at)
+            })
+        };
+        // An end that W sent stands, also when its send got no verdict. It does not stand when W
+        // was told that it was not delivered.
+        let sent_an_end: bool = self.legs.iter().any(|leg| {
+            let stands = leg.left > 0 && leg.failed != Some(Failure::NotDelivered);
+            side_of(leg.act) == WORKER && end_of(leg.act).is_some() && stands
+        });
+        if sent_an_end || self.state(WORKER).is_none_or(TaskState::is_terminal) {
+            return false;
+        }
+        self.pending
+            .iter()
+            .filter(|pending| pending.side == WORKER && pending.act == Act::Result)
+            .filter_map(|pending| pending.leg)
+            .any(|result| !taken_before(self.legs[result].left))
     }
 
     /// W asked a question after its last result, so it has no result in review.
@@ -496,16 +587,32 @@ impl World {
         })
     }
 
+    /// I learns of a refusal from its send, from the end that the text crossed, or from a gap.
+    fn judge_refused_text(&self, text: &Leg, tally: &mut Tally) {
+        let ended = self.initiator_ended();
+        if text.failed.is_none() && !ended && !self.told_of_a_gap(INITIATOR, 0, &[]) {
+            tally.violations.push(Violation {
+                rule: 2,
+                what: format!("a {:?} of I is refused with no word", text.act),
+            });
+        }
+    }
+
     /// Rule 2 for a text of I while both stay: the agent of W hears it, or a side is told.
     fn judge_texts_between_members_that_stay(&self, tally: &mut Tally) {
         if !self.present(INITIATOR) || !self.present(WORKER) {
             return;
         }
-        let texts = self.legs.iter().filter(|leg| {
-            matches!(leg.act, Act::FollowUp | Act::Approve) && leg.left > 0 && !leg.refusable
-        });
+        let texts = self
+            .legs
+            .iter()
+            .filter(|leg| matches!(leg.act, Act::FollowUp | Act::Approve) && leg.left > 0);
         for text in texts {
             if self.heard_by(WORKER, &text.marker) {
+                continue;
+            }
+            if text.refusable {
+                self.judge_refused_text(text, tally);
                 continue;
             }
             if text.act == Act::FollowUp && self.overtaken_by_a_follow_up(text) {
@@ -519,12 +626,7 @@ impl World {
                 tally.known.insert("a_late_follow_up_meets_an_ended_task");
                 continue;
             }
-            let refused = format!("error {:?}", text.act);
-            let told: bool = self.members[INITIATOR]
-                .log
-                .iter()
-                .any(|(_, line)| line.starts_with(&refused));
-            if text.arrived.is_none() && (told || self.told(INITIATOR, 0) || self.told(WORKER, 0)) {
+            if text.arrived.is_none() && text.failed.is_some() {
                 tally.excused += 1;
             } else {
                 tally.violations.push(Violation {
@@ -680,49 +782,55 @@ impl World {
     }
 
     pub(super) fn someone_behind_was_told(&self, states: [Option<TaskState>; 2]) -> bool {
+        // A word of doubt does not excuse an end that arrived.
+        let arrived: bool = self.legs.iter().any(|leg| {
+            !leg.refusable && leg.arrived.is_some() && end_of(leg.act) == states[side_of(leg.act)]
+        });
+        if arrived {
+            return false;
+        }
+        // The brief has no leg: the failure of its send is the word about a W with no task.
+        if states[WORKER].is_none() && self.brief_failed {
+            return true;
+        }
         let ended = |side: usize| states[side].is_some_and(TaskState::is_terminal);
         let mut behind: Vec<usize> = [INITIATOR, WORKER]
             .into_iter()
             .filter(|side| !ended(*side) && states[*side].is_some())
             .collect();
         if behind.is_empty() {
-            // Both ended: a word of doubt does not excuse an end that arrived.
-            let arrived: bool = self
-                .legs
-                .iter()
-                .any(|leg| leg.arrived.is_some() && end_of(leg.act) == states[side_of(leg.act)]);
-            if arrived {
-                return false;
-            }
             behind = vec![INITIATOR, WORKER];
         }
-        behind.iter().any(|side| self.told(*side, self.diverged_at))
+        behind.iter().any(|side| {
+            self.told_of_a_gap(*side, self.diverged_at, &[]) || self.last_move_failed(1 - side)
+        })
     }
 
     /// Rules 2 and 3 for 1 content.
     fn judge_content(&self, index: usize, ends: Ends, tally: &mut Tally) {
         let content = &self.contents[index];
         let other = 1 - content.from;
-        if content.refused || !self.present(other) || self.lost_with_its_sender(index) {
-            return;
-        }
-        let log = &self.members[other].log;
-        let holds = |line: &str| line.contains(&content.marker);
         // A content that reached a side which is here is never excused by a word of doubt.
         let arrived: bool = self
             .legs
             .iter()
             .any(|leg| leg.content == Some(index) && leg.arrived.is_some());
+        // A send with no verdict can fail and still arrive.
+        let never_left = content.refused && !arrived;
+        if never_left || !self.present(other) || self.lost_with_its_sender(index) {
+            return;
+        }
+        let log = &self.members[other].log;
+        let holds = |line: &str| line.contains(&content.marker);
+        let no_record = other == INITIATOR
+            && ends.states[INITIATOR].is_none()
+            && (self.brief_failed || self.initiator_ended());
         if !log.iter().any(|(_, line)| holds(line)) {
             if tally.dropped && content.from == WORKER {
                 tally.known.insert("a_lost_answer_drops_a_heard_task");
             } else if let Some(case) = self.known_loss(index, ends) {
                 tally.known.insert(case);
-            } else if (other == INITIATOR && ends.states[INITIATOR].is_none())
-                || (!arrived
-                    && (self.told(other, 0)
-                        || (self.present(content.from) && self.told(content.from, 0))))
-            {
+            } else if no_record || (!arrived && self.gap_names(content.kind)) {
                 tally.excused += 1;
             } else {
                 tally.violations.push(Violation {
@@ -749,7 +857,10 @@ impl World {
         let is_end = content.kind == ContentKind::End;
         let canceled = ends.states[INITIATOR] == Some(TaskState::Canceled);
         let against_an_end = canceled && ends.states[WORKER].is_some_and(TaskState::is_terminal);
-        if is_end && against_an_end && self.crossed(index) {
+        let known_end = self.known_end_of_i(ends.states);
+        if is_end && known_end == Some("a_rejection_meets_a_word_with_no_verdict") {
+            known_end
+        } else if is_end && against_an_end && self.crossed(index) {
             Some("a_cancel_crosses_an_end")
         } else if is_end && against_an_end && self.lost_cancel_met(index) {
             Some("a_lost_cancel_meets_an_end")
@@ -803,7 +914,7 @@ impl World {
             let silent_cancel = states[side] == Some(TaskState::Canceled)
                 && !self.sent(Act::Cancel)
                 && !self.sent(Act::WorkerCancel)
-                && !self.told(side, 0);
+                && !self.told_of_an_end(side);
             if open {
                 tally.violations.push(Violation {
                     rule: 9,
@@ -819,6 +930,11 @@ impl World {
                 });
             }
         }
+    }
+
+    fn told_of_an_end(&self, side: usize) -> bool {
+        let mut log = self.members[side].log.iter();
+        log.any(|(_, line)| line.contains("task_timeout"))
     }
 
     /// Rules 6 and 7.

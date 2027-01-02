@@ -7,7 +7,9 @@ use habilis_network::util::tuning::sweep_interval;
 use habilis_network_property::Property;
 use tokio::time::Instant;
 
-use super::{Act, Event, INITIATOR, Verdict, Violation, WORKER, World, end_of, run, shorter};
+use super::{
+    Act, Event, Failure, INITIATOR, Verdict, Violation, WORKER, World, end_of, run, shorter,
+};
 use crate::a2a::TaskState;
 use crate::a2a::tuning::TASK_KEEPALIVE_SECS;
 
@@ -1486,7 +1488,7 @@ fn rule_a_content_that_arrived_is_not_excused_by_a_doubt() {
     let marker = world.contents[0].marker.clone();
     let log = &mut world.members[INITIATOR].log;
     log.retain(|(_, line)| !line.contains(&marker));
-    log.push((0, "task_gap".to_owned()));
+    log.push((0, "task_gap \"review\":true".to_owned()));
     world.judge(true);
     assert!(
         world.violations.iter().any(|found| found.rule == 2),
@@ -1503,7 +1505,9 @@ fn rule_two_ends_that_arrived_are_not_excused_by_a_doubt() {
         Event::Agent(Act::Failed),
         Event::Arrive(0),
     ]);
-    world.members[INITIATOR].log.push((0, "confirm".to_owned()));
+    world.members[INITIATOR]
+        .log
+        .push((0, "task_gap".to_owned()));
     world.diverged_at = 0;
     let states = [Some(TaskState::Completed), Some(TaskState::Failed)];
     assert!(
@@ -1698,6 +1702,332 @@ fn an_approval_behind_a_question_is_refused_with_a_word() {
         "a refusal with no word would be a silent loss: {:#?} {:#?}",
         world.trace,
         world.members[INITIATOR].log
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_an_end_that_arrived_at_an_open_side_is_not_excused_by_a_doubt() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Failed),
+        Event::Arrive(0),
+    ]);
+    world.members[INITIATOR]
+        .log
+        .push((0, "task_gap".to_owned()));
+    world.diverged_at = 0;
+    let states = [Some(TaskState::Working), Some(TaskState::Failed)];
+    assert!(
+        !world.someone_behind_was_told(states),
+        "the open I holds the frame of the end, so it has no excuse"
+    );
+}
+
+#[test]
+fn rule_an_approval_that_did_not_complete_the_task_is_no_approved_task() {
+    let mut world = approval_then_silence(&[]);
+    world.timeout_cancel_at = None;
+    let states = [Some(TaskState::Canceled), Some(TaskState::Failed)];
+    assert_eq!(
+        world.known_end_of_i(states),
+        Some("a_timeout_cancel_crosses_an_end"),
+        "W does not hold the completed end of an approval"
+    );
+}
+
+/// A result of W that arrived, whose line I does not hold.
+fn result_that_i_lost() -> World {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+    ]);
+    let marker = world.contents[0].marker.clone();
+    world.members[INITIATOR]
+        .log
+        .retain(|(_, line)| !line.contains(&marker));
+    world
+}
+
+/// Make the list end as if the frame of `act` never reached `side`.
+fn never_arrived(world: &mut World, side: usize, act: Act) {
+    let leg = world.legs.iter().position(|leg| leg.act == act);
+    let leg = &mut world.legs[leg.expect("the list sends this act")];
+    leg.arrived = None;
+    leg.failed = None;
+    let marker = leg.marker.clone();
+    world.members[side]
+        .log
+        .retain(|(_, line)| !line.contains(&marker));
+    world.violations.clear();
+}
+
+fn breaks(world: &World, rule: u8) -> bool {
+    world.violations.iter().any(|found| found.rule == rule)
+}
+
+#[test]
+fn rule_a_refused_content_that_arrived_is_judged() {
+    let mut world = result_that_i_lost();
+    world.contents[0].refused = true;
+    world.judge(true);
+    assert!(breaks(&world, 2), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_doubt_from_earlier_in_the_run_excuses_no_content() {
+    let mut world = result_that_i_lost();
+    never_arrived(&mut world, INITIATOR, Act::Result);
+    world.members[INITIATOR]
+        .log
+        .push((0, "an earlier leg is not confirmed".to_owned()));
+    world.judge(true);
+    assert!(breaks(&world, 2), "{:?}", world.violations);
+}
+
+/// A follow-up of I that is lost, while the log of I holds the failure of another one.
+#[test]
+fn rule_a_failed_send_excuses_only_its_own_follow_up() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+    ]);
+    never_arrived(&mut world, WORKER, Act::FollowUp);
+    world.members[INITIATOR]
+        .log
+        .push((0, "error FollowUp of the brief, not confirmed".to_owned()));
+    world.judge(true);
+    assert!(breaks(&world, 2), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_refused_text_needs_a_word_to_the_initiator() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+    ]);
+    never_arrived(&mut world, WORKER, Act::FollowUp);
+    world.legs[0].arrived = Some(world.order);
+    world.legs[0].refusable = true;
+    world.judge(true);
+    assert!(breaks(&world, 2), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_result_whose_send_failed_makes_no_approval_stale() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Agent(Act::Result),
+    ]);
+    let approval = world.legs.iter().position(|leg| leg.act == Act::Approve);
+    let approval = approval.expect("the list holds an approval of I");
+    let newer = world.legs.len() - 1;
+    world.legs[newer].left = world.legs[approval].left + 1;
+    world.legs[newer].arrived = None;
+    world.legs[newer].failed = Some(Failure::NotConfirmed);
+    assert!(!world.refuses(approval), "W holds no newer result");
+}
+
+#[test]
+fn rule_a_cancel_follows_only_an_approval_that_reached_w() {
+    let mut world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Agent(Act::Cancel),
+    ]);
+    let states = [Some(TaskState::Canceled), Some(TaskState::Completed)];
+    for leg in &mut world.legs {
+        if leg.act == Act::Approve {
+            leg.arrived = None;
+        }
+    }
+    assert_eq!(
+        world.known_end_of_i(states),
+        None,
+        "W never had the approval"
+    );
+}
+
+#[test]
+fn rule_a_lost_content_needs_a_word_when_i_has_no_record() {
+    let mut world = result_that_i_lost();
+    never_arrived(&mut world, INITIATOR, Act::Result);
+    let id = world.task.clone().expect("the brief opens the task");
+    world.members[INITIATOR].app.tasks.remove(&id);
+    world.judge(true);
+    assert!(breaks(&world, 2), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_timeout_that_comes_too_early_is_no_known_case() {
+    let (runtime, io) = harness();
+    let mut world = runtime.block_on(Box::pin(World::new(&io)));
+    runtime.block_on(async {
+        world.approved_since[INITIATOR] = Some(Instant::now());
+        world.judge_timeout_of_an_approval(INITIATOR);
+    });
+    assert!(breaks(&world, 5), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_a_brief_that_got_no_answer_is_a_word_to_the_initiator() {
+    let world = run_fixed(&[Event::Lose(0)]);
+    assert!(world.brief_failed, "{:#?}", world.trace);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_an_approval_of_a_result_with_no_verdict_is_not_refused() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Arrive(0),
+        Event::Agent(Act::Cancel),
+    ]);
+    let approval = world.legs.iter().find(|leg| leg.act == Act::Approve);
+    assert!(
+        approval.is_some_and(|leg| leg.arrived.is_some() && !leg.refusable),
+        "{:#?}",
+        world.trace
+    );
+}
+
+// Fails when the 2 sides agree after this list: then delete the mark with it.
+// The cancel PR removes the mark.
+#[test]
+fn a_rejection_meets_a_result_with_no_verdict() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+        Event::Agent(Act::Result),
+        Event::Arrive(1),
+        Event::Agent(Act::Rejected),
+        // The word and then the rejection reach I before the answer to the follow-up.
+        Event::Arrive(1),
+        Event::Arrive(2),
+        Event::Time(300),
+    ]);
+    assert_eq!(
+        (world.state(INITIATOR), world.state(WORKER)),
+        (Some(TaskState::Canceled), Some(TaskState::Rejected)),
+        "the mark is for these 2 ends only: {:#?}",
+        world.trace
+    );
+    assert!(
+        world
+            .seen
+            .contains_key("known: a_rejection_meets_a_word_with_no_verdict"),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// Fails when the 2 sides agree after this list: then delete the mark with it.
+// The cancel PR removes the mark.
+#[test]
+fn a_rejection_meets_a_question_with_no_verdict() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+        Event::Agent(Act::Question),
+        Event::Arrive(1),
+        Event::Agent(Act::Rejected),
+        // The word and then the rejection reach I before the answer to the follow-up.
+        Event::Arrive(1),
+        Event::Arrive(2),
+        Event::Time(300),
+    ]);
+    assert_eq!(
+        (world.state(INITIATOR), world.state(WORKER)),
+        (Some(TaskState::Canceled), Some(TaskState::Rejected)),
+        "the mark is for these 2 ends only: {:#?}",
+        world.trace
+    );
+    assert!(
+        world
+            .seen
+            .contains_key("known: a_rejection_meets_a_word_with_no_verdict"),
+        "a list that misses its case proves nothing about the mark"
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_an_approval_of_a_result_that_a_follow_up_took_is_refused() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::FollowUp),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Arrive(1),
+    ]);
+    let approval = world.legs.iter().find(|leg| leg.act == Act::Approve);
+    assert!(
+        approval.is_some_and(|leg| leg.arrived.is_some() && leg.refusable),
+        "{:#?}",
+        world.trace
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_an_approval_that_meets_an_end_of_w_is_refused() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Agent(Act::WorkerCancel),
+        // The record of W does not hold the end yet, but the product keeps it.
+        Event::Verdict(4, Verdict::Unconfirmed),
+        Event::Arrive(0),
+    ]);
+    let approval = world.legs.iter().find(|leg| leg.act == Act::Approve);
+    assert!(
+        approval.is_some_and(|leg| leg.arrived.is_some() && leg.refusable),
+        "{:#?}",
+        world.trace
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+#[test]
+fn rule_an_end_that_was_not_delivered_makes_no_approval_stale() {
+    let world = run_fixed(&[
+        Event::Arrive(0),
+        Event::Arrive(0),
+        Event::Agent(Act::Result),
+        Event::Arrive(0),
+        Event::Agent(Act::Approve),
+        Event::Agent(Act::WorkerCancel),
+        Event::Verdict(4, Verdict::NotDelivered),
+        Event::Arrive(0),
+    ]);
+    let approval = world.legs.iter().find(|leg| leg.act == Act::Approve);
+    assert!(
+        approval.is_some_and(|leg| leg.arrived.is_some() && !leg.refusable),
+        "{:#?}",
+        world.trace
     );
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
