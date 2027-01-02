@@ -37,10 +37,14 @@ impl Checkout {
         assert!(ran.success(), "the checkout is not set up: git {args:?}");
     }
 
-    fn assert_dirty(&self, dirty: bool, why: &str) {
+    fn stamp(&self) -> String {
         let mut out = Vec::new();
         git_stamp::write(self.0.clone(), &mut out).expect("the checkout has a commit to name");
-        let lines = String::from_utf8(out).expect("cargo reads these lines as text");
+        String::from_utf8(out).expect("cargo reads these lines as text")
+    }
+
+    fn assert_dirty(&self, dirty: bool, why: &str) {
+        let lines = self.stamp();
         let wanted = format!("cargo:rustc-env=VERGEN_GIT_DIRTY={dirty}");
         assert!(lines.lines().any(|line| line == wanted), "{why}: {lines}");
     }
@@ -67,4 +71,23 @@ fn a_changed_tracked_file_makes_the_stamp_dirty_staged_or_not() {
     checkout.assert_dirty(true, "the edit is in no commit");
     checkout.git(&["add", "tracked.txt"]);
     checkout.assert_dirty(true, "a staged edit is in no commit either");
+}
+
+#[test]
+fn cargo_stamps_again_for_a_tracked_file_only() {
+    let checkout = Checkout::new("watched");
+    checkout.write(".cargo-ok", "{\"v\":1}");
+    let lines = checkout.stamp();
+    let watched = |name: &str| {
+        let wanted = format!("cargo:rerun-if-changed={name}");
+        lines.lines().any(|line| line == wanted)
+    };
+    assert!(
+        watched("tracked.txt"),
+        "an edit must reach the stamp: {lines}"
+    );
+    assert!(
+        !watched(".cargo-ok"),
+        "an untracked file is no part of the stamp: {lines}"
+    );
 }
