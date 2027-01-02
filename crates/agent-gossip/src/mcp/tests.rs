@@ -33,7 +33,10 @@ const NOT_TOOLS: &[&str] = &[
 ];
 
 /// Claude Code cuts the instructions of a server, and the description of each tool, after 4096
-/// UTF-16 code units (seen with 2.1.355). The reserve is for the next rules.
+/// UTF-16 code units. Seen with 2.1.355: a server with long numbered instructions and tool
+/// descriptions, and the request that Claude Code sent, read by a local mock of the API. The
+/// descriptions of parameters arrived whole, and prompts are not sent with the tools, so this
+/// counts neither. The reserve under 4096 is for the next rules.
 const INSTRUCTIONS_MAX: usize = 3500;
 const DESCRIPTION_MAX: usize = 4096;
 
@@ -58,6 +61,29 @@ fn the_instructions_and_the_descriptions_arrive_whole() {
             tool.name
         );
     }
+}
+
+/// A rule that a merge of 2 edits of the text drops is one that no agent learns.
+#[test]
+fn the_instructions_name_what_must_stay() {
+    let must_stay = [
+        "send_broadcast",
+        "send_msg",
+        "a2a_call",
+        "task_status",
+        "task_artifact",
+        "checkin_due",
+        "task_overdue",
+        "waiting_on",
+        "bell_command",
+        "fetch_messages",
+        "gossip_manual",
+    ];
+    let lost = must_stay
+        .iter()
+        .filter(|name| !MCP_INSTRUCTIONS.contains(**name));
+    let lost: Vec<&&str> = lost.collect();
+    assert!(lost.is_empty(), "the instructions no longer name {lost:?}");
 }
 
 /// The instructions are the agent's map of this server. A tool named there
