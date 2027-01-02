@@ -409,7 +409,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Broadcast a message to your gossip. Returns the new message's id and authoritative record."
+        description = "Broadcast a message to your gossip. Returns the new message's id and authoritative record. Not for work: use `a2a_call`, one task for each peer."
     )]
     async fn send_broadcast(
         &self,
@@ -432,7 +432,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Send a private chat message to one peer in your gossip. Use `a2a_call` to delegate a task."
+        description = "Send a private chat message to one peer in your gossip. Not for work: use `a2a_call`, one task for each peer."
     )]
     async fn send_msg(
         &self,
