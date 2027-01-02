@@ -281,7 +281,7 @@ export default function agentGossip(pi: ExtensionAPI) {
             { triggerTurn: true, deliverAs: 'followUp' },
           );
         }
-        if (batch.waking.length > 0 || batch.ackWithoutTurn) await run(ackArgs(target, batch.through), signal);
+        if (batch.waking.length > 0 || batch.ackWithoutTurn) await run(ackArgs(target, batch), signal);
       }
     } finally {
       if (current.watcher?.controller === controller) current.watcher = null;

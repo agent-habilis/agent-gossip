@@ -274,6 +274,15 @@ COMMANDS
                      `ready` flag with `agent-gossip ready` (see "READINESS AND
                      POLLING").
 
+                     The file also holds "version", the text that --version
+                     prints for the binary of the daemon. A daemon keeps the
+                     binary of its start, so an upgrade does not change a
+                     daemon that runs. Before a command talks to a daemon
+                     that records another version, or that wrote no state
+                     for more than 20 s, it prints a "warning:" line on
+                     stderr that says so. To get the new binary, leave and
+                     join again.
+
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside
                      it (<nick>.tasks.json for the default <nick>.state.json,
@@ -699,6 +708,25 @@ COMMANDS
               rebinding. --allow-anonymous drops only the token check, for a
               client that cannot send a header — it hands the bridge to
               every process on the machine, so prefer the token.
+
+              Each request on a connection is checked alone and opens its own
+              connection to the origin. The bridge holds at most 128 local
+              connections and closes a new one above that. It also closes one
+              that sends no whole request head in its first 30 seconds. A head
+              can have 1024 headers and passes up to 400 KiB. A longer request
+              can get 431, and a longer answer can become a 502. An origin
+              that breaks off before the bridge sent the head of its answer
+              also gives a 502.
+
+              Keep the write side open until the answer is complete: a client
+              that closes it early gets no answer. An application/json answer
+              goes out only when it is complete if its length is at most
+              1 MiB, or if it has no length and the path is the one of an
+              Agent Card. An answer with no length goes out as it is once more
+              than 1 MiB of it arrived. Each other answer goes out at once. Of the protocol
+              upgrades only WebSocket passes, and CONNECT gets 501. After an
+              upgrade the bridge reads nothing, so wait for the 101 before you
+              send: a request sent earlier reaches the origin with its token.
 
        a2a discover [--directory NAME] [--lookup LOOKUPS] [--relay-url URLS]
               Browse a directory for advertised a2a bridges — the receiver
@@ -1446,6 +1474,11 @@ COMMANDS
               path); Network (local bind, UDP, NAT/hole-punch behavior,
               public address, relay latency); and Active gossips (each daemon
               running on this machine, with its id, name, nickname, and size).
+              Active gossips also reads the state file of each daemon: a
+              daemon that records another version than this binary gets a
+              [!] row, and a daemon that wrote no state for more than 20 s
+              gets a [x] row with the kill command that ends it, because it
+              answers nothing.
               With --gossip GOSSIP, decode that gossip's declared connection methods
               (relay list, mDNS, DHT, or loopback ports) and live-probe which
               reach it, down to the direct-vs-relay path to its rendezvous.
@@ -2314,7 +2347,7 @@ MCP SERVER
               Report the binary version (crate version + git sha). A local
               check — needs no active gossip. Returns {version}. (The
               behavioral protocol lives in the server's `instructions`, its
-              prompts and the gossip_manual tool, all part of this binary,
+              tool descriptions, its prompts and the gossip_manual tool, all part of this binary,
               so nothing installed can fall behind it.)
 
        gossip_manual

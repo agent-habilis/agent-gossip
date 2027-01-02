@@ -4154,7 +4154,7 @@ mod agent_leg_refusal_tests {
     use tokio::sync::oneshot;
 
     use crate::a2a::a2a_app::{A2aApp, DeliveredLeg};
-    use crate::a2a::approval_verdict::ApprovedResult;
+    use crate::a2a::approval_verdict::{ApprovalVerdict, ApprovedResult};
     use crate::a2a::status_update_params::StatusUpdateParams;
     use crate::a2a::task_phase::{PhaseLeg, TaskPhase, WorkWait};
     use crate::a2a::task_record::{self, TaskRecord, TaskRole};
@@ -4181,8 +4181,16 @@ mod agent_leg_refusal_tests {
 
     /// Queue a result of `task_id` as sent and waiting on its verdict; the sender gives it.
     fn queue_result(app: &mut A2aApp, task_id: &TaskId) -> oneshot::Sender<SendVerdict> {
-        let artifact =
-            status_update_params::artifact_update(&MeshId::from("test"), task_id, "the result", 2);
+        queue_result_with(app, task_id, 2)
+    }
+
+    fn queue_result_with(
+        app: &mut A2aApp,
+        task_id: &TaskId,
+        seq: u64,
+    ) -> oneshot::Sender<SendVerdict> {
+        let mesh = MeshId::from("test");
+        let artifact = status_update_params::artifact_update(&mesh, task_id, "the result", seq);
         let body =
             status_update_params::payload_body(&artifact).expect("an artifact update serializes");
         queue_leg(app, task_id, wire::ARTIFACT, body)
@@ -4246,8 +4254,8 @@ mod agent_leg_refusal_tests {
     }
 
     /// A message of the initiator settles the worker's legs sent before it, but not one whose send
-    /// already failed, which its agent heard of; an approval proves the result arrived, so it
-    /// settles that one too.
+    /// already failed, which its agent heard of. An approval that names the result settles that one
+    /// too. An approval with no name cannot say which result it means.
     #[test]
     fn a_failed_result_is_settled_only_by_an_approval() {
         for (approved, after) in [
@@ -4257,7 +4265,10 @@ mod agent_leg_refusal_tests {
                 TaskPhase::Working(WorkWait::Free),
             ),
             (Some(ApprovedResult::Seq(2)), TaskPhase::InReview),
-            (Some(ApprovedResult::Unnamed), TaskPhase::InReview),
+            (
+                Some(ApprovedResult::Unnamed),
+                TaskPhase::Working(WorkWait::Free),
+            ),
         ] {
             let (mut app, task_id) =
                 app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
@@ -4266,9 +4277,136 @@ mod agent_leg_refusal_tests {
             app.settle_own_legs_of(&task_id, approved);
             assert_eq!(
                 app.tasks[&task_id].phase, after,
-                "a failed send never reached the initiator unless an approval proves it did ({approved:?})"
+                "a failed send never reached the initiator unless an approval names its result ({approved:?})"
             );
         }
+    }
+
+    /// How an approval is judged, by hand: `named` is 0 for an approval with no name. The queue is no
+    /// input: a drain before the approval changes nothing.
+    fn judged(
+        is_delivered: bool,
+        has_checkin: bool,
+        has_ended: bool,
+        named: u64,
+    ) -> ApprovalVerdict {
+        if has_ended {
+            return ApprovalVerdict::Ended;
+        }
+        if has_checkin {
+            return ApprovalVerdict::NoReview;
+        }
+        match (is_delivered, named) {
+            (true, 0 | 2) | (false, 2) => ApprovalVerdict::Completes,
+            (true, named) => ApprovalVerdict::OtherResult {
+                named,
+                in_review: 2,
+            },
+            (false, _) => ApprovalVerdict::NoReview,
+        }
+    }
+
+    #[test]
+    fn an_approval_is_judged_the_same_before_and_after_the_drain() {
+        let verdicts = [
+            sent(true),
+            sent(false),
+            SendVerdict::Unconfirmed("no answer".to_owned()),
+        ];
+        let cases = verdicts.iter().flat_map(|verdict| {
+            (0..32_u64).map(move |bits| {
+                let flags = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0];
+                (verdict.clone(), flags, bits / 8)
+            })
+        });
+        for (verdict, [has_checkin, has_ended, is_drained], named) in cases {
+            let row = format!(
+                "{verdict:?}, check-in {has_checkin}, end {has_ended}, drained {is_drained}, names {named}"
+            );
+            let is_delivered = verdict == SendVerdict::Delivered;
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let _ = queue_result(&mut app, &task_id).send(verdict);
+            if has_checkin {
+                let _ = queue_status(&mut app, &task_id, TaskState::Working, 3).send(sent(true));
+            }
+            if has_ended {
+                let _ = queue_status(&mut app, &task_id, TaskState::Failed, 4).send(sent(true));
+            }
+            if is_drained {
+                app.drain_delivered_legs();
+            }
+            let approved = if named == 0 {
+                ApprovedResult::Unnamed
+            } else {
+                ApprovedResult::Seq(named)
+            };
+            app.settle_own_legs_of(&task_id, Some(approved));
+            let rec = &app.tasks[&task_id];
+            assert_eq!(
+                ApprovalVerdict::of(approved, rec.phase, rec.seqs.applied()),
+                judged(is_delivered, has_checkin, has_ended, named),
+                "{row}"
+            );
+        }
+    }
+
+    /// The initiator approves with no name while result 1 is in review. The better result 2 did not
+    /// arrive, so nobody read it, and the task must not close on it.
+    #[test]
+    fn an_approval_with_no_name_means_the_result_in_review() {
+        for is_drained in [false, true] {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let _ = queue_result_with(&mut app, &task_id, 1).send(sent(true));
+            app.drain_delivered_legs();
+            let _ = queue_result_with(&mut app, &task_id, 2).send(sent(false));
+            if is_drained {
+                app.drain_delivered_legs();
+            }
+            app.settle_own_legs_of(&task_id, Some(ApprovedResult::Unnamed));
+            let rec = &app.tasks[&task_id];
+            assert_eq!(
+                (rec.phase, rec.seqs.applied()),
+                (TaskPhase::InReview, 1),
+                "the queue was drained before: {is_drained}"
+            );
+        }
+    }
+
+    /// The initiator can approve only the newest result, and none from before its request for changes.
+    #[test]
+    fn a_dropped_result_is_forgotten_with_the_next_one_and_with_a_new_message() {
+        for (next_verdict, has_message) in [(Some(false), false), (Some(true), false), (None, true)]
+        {
+            let (mut app, task_id) =
+                app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+            let _ = queue_result(&mut app, &task_id).send(sent(false));
+            app.drain_delivered_legs();
+            if let Some(verdict) = next_verdict {
+                let _ = queue_result_with(&mut app, &task_id, 3).send(sent(verdict));
+                app.drain_delivered_legs();
+            }
+            if has_message {
+                app.settle_own_legs_of(&task_id, None);
+            }
+            let before = app.tasks[&task_id].phase;
+            app.settle_own_legs_of(&task_id, Some(ApprovedResult::Seq(2)));
+            assert_eq!(
+                app.tasks[&task_id].phase, before,
+                "result 2 is old: next {next_verdict:?}, message {has_message}"
+            );
+        }
+    }
+
+    /// The approval proved result 2, and then the task goes on: the next result names it.
+    #[test]
+    fn a_proven_result_is_named_by_the_next_one() {
+        let (mut app, task_id) = app_with(TaskRole::Receiver, TaskPhase::Working(WorkWait::Free));
+        let _ = queue_result(&mut app, &task_id).send(sent(false));
+        assert_eq!(app.last_own_result(&task_id), 0, "its agent sends it again");
+        app.settle_own_legs_of(&task_id, Some(ApprovedResult::Seq(2)));
+        assert_eq!(app.last_own_result(&task_id), 2, "the initiator has it");
     }
 
     /// The next result names the one before it: also one whose send has no verdict yet, because it can
@@ -4596,6 +4734,7 @@ mod unconfirmed_leg_tests {
     use tokio::sync::oneshot;
 
     use crate::a2a::a2a_app::A2aApp;
+    use crate::a2a::approval_verdict::{ApprovalVerdict, ApprovedResult};
     use crate::a2a::decided::Decided;
     use crate::a2a::extensions::META_SEQ;
     use crate::a2a::task_phase::{TaskPhase, WorkWait};
@@ -4712,6 +4851,56 @@ mod unconfirmed_leg_tests {
                 self.worker_app.tasks[&self.task_id].state(),
                 self.initiator_tasks[&self.task_id].state(),
             )
+        }
+    }
+
+    /// The worker sent result 1, its send ended, and then the initiator approves result 1. A node of
+    /// this version names only a result that it holds, so it arrived, whatever the send said.
+    #[tokio::test]
+    async fn an_approval_proves_a_result_whose_send_went_wrong() {
+        let expected = ApprovalVerdict::Completes;
+        let no_watcher = |_: &_| {};
+        for verdict in [
+            SendVerdict::Delivered,
+            SendVerdict::NotDelivered("dial failed".to_owned()),
+            SendVerdict::Unconfirmed("no answer".to_owned()),
+        ] {
+            let mut task = BothRecords::in_phase(TaskPhase::Working(WorkWait::Free));
+            let mesh = MeshId::from("test");
+            let update =
+                status_update_params::artifact_update(&mesh, &task.task_id, "the result", 1);
+            let kind = MessageKind::App {
+                tag: wire::app_tag(wire::ARTIFACT),
+                to: Some(task.initiator.author_key()),
+                corr: None,
+            };
+            let body = status_update_params::payload_body(&update).expect("a result serializes");
+            let frame = Message::new_frame(&mesh, &Nickname::from("alice"), kind, body);
+            let echo = frame.sign(&task.worker).authored();
+            let (sender, raw): (_, PendingSend) = oneshot::channel();
+            let own_leg = super::OwnLeg {
+                echo: echo.clone(),
+                task_id: Some(&task.task_id),
+            };
+            let decided = Decided::decide(vec![raw], no_watcher);
+            let pending =
+                super::ingest_own_leg_when_sent(&mut task.worker_app, own_leg, vec![decided]);
+            let (response, answer) = oneshot::channel();
+            super::answer_when_sent(Ok((echo, pending)), response);
+            let row = format!("{verdict:?}");
+            sender.send(verdict).expect("the send still waits");
+            let _heard = answer.await.expect("each send is answered");
+            task.worker_app.drain_delivered_legs();
+
+            let approved = ApprovedResult::Seq(1);
+            let task_id = task.task_id.clone();
+            task.worker_app.settle_own_legs_of(&task_id, Some(approved));
+            let rec = &task.worker_app.tasks[&task_id];
+            assert_eq!(
+                ApprovalVerdict::of(approved, rec.phase, rec.seqs.applied()),
+                expected,
+                "the initiator read the result, and its approval is judged on this record: {row}"
+            );
         }
     }
 

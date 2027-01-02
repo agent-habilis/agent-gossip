@@ -25,9 +25,17 @@ const USE = /^[ \t]*(pub(?:\([^)]*\))?\s+)?use\s+([^;$]+);/gm;
 const ATTRIBUTE = /#\[[^\]]*\]/g;
 const OWN_ATTRIBUTES = /(?:#\[[^\]]*\]\s*)+$/;
 
-/** `text` with each comment and string blanked. The length and the line breaks stay. */
+/** `text` with each comment and string blanked, and each bracket inside an attribute. The length and the line breaks stay. */
 function mask(text: string): string {
-  return replaceLexemes(text, (lexeme) => lexeme.replace(/[^\n]/g, " "));
+  const code = replaceLexemes(text, (lexeme) => lexeme.replace(/[^\n]/g, " "));
+  let depth = 0;
+  // So an attribute ends at its first `]`, and the patterns above need no balance.
+  return code.replace(/#\[|[[\]]/g, (found) => {
+    if (depth === 0 && found !== "#[") return found;
+    const isInside = depth > 0;
+    depth += found === "]" ? -1 : 1;
+    return isInside && depth > 0 ? " ".repeat(found.length) : found;
+  });
 }
 
 function groupOf(path: string): number {
@@ -50,7 +58,8 @@ function split(tree: string): { module: string; names: string[] } {
 
 /**
  * The runs of imports: only blank space, comments and attributes are between 2 imports of a run. An import with
- * `#[rustfmt::skip]` is a run of its own.
+ * `#[rustfmt::skip]` is a run of its own. On any other item the attribute changes nothing here: to find the end of
+ * such an item needs a parser, and a wrong end hides the imports after it.
  */
 function runsOf(text: string): Import[][] {
   const masked = mask(text);

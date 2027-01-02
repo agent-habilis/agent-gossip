@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{Nickname, UnixSecs};
 use habilis_network::runtime::{
     DaemonRecord, DaemonState, read_record, registry, wait_daemon_lock,
 };
@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
+use super::daemon_health::DaemonHealth;
 use super::daemon_ownership::DaemonOwnership;
 use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
@@ -84,6 +85,8 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     let peer_count = field("peer_count").and_then(serde_json::Value::as_u64);
     let ownership = DaemonOwnership::of(document.as_ref());
     let member = read_member::member_of(document.as_ref());
+    let now = UnixSecs::now().as_secs();
+    let health = DaemonHealth::of(document.as_ref(), crate::version(), now);
     let mesh = record.mesh.as_str().to_owned();
     let nickname = record.nickname.as_str().to_owned();
     Target {
@@ -93,6 +96,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         topic,
         peer_count,
         ownership,
+        health,
         lock: lock.to_path_buf(),
         mesh,
         nickname,
@@ -168,6 +172,21 @@ pub(crate) fn mesh_for_nickname(nickname: &str) -> io::Result<Option<String>> {
     let live = discover(&runtime_base())?;
     let claimed = live.into_iter().find(|target| target.nickname == nickname);
     Ok(claimed.map(|target| target.mesh))
+}
+
+/// The daemons of the runtime base that run, for a report. A base that the engine refuses lists
+/// none here: `doctor` shows that refusal in a row of its own.
+pub(super) fn running() -> Vec<Target> {
+    discover(&runtime_base()).unwrap_or_default()
+}
+
+/// The process and the health of the daemon that a command to `nickname` reaches, in `mesh` when
+/// the command names one. `None` when no such daemon serves, which the command then reports itself.
+pub(super) fn health_of(mesh: Option<&str>, nickname: &str) -> Option<(u32, DaemonHealth)> {
+    let reached = running().into_iter().find(|target| {
+        target.nickname == nickname && mesh.is_none_or(|mesh| target.mesh == mesh)
+    })?;
+    Some((reached.pid, reached.health?))
 }
 
 /// Split the live daemons into the calling session's own vs everyone
@@ -538,6 +557,7 @@ mod tests {
             pid,
             start: 0,
             ownership: DaemonOwnership::default(),
+            health: None,
         }
     }
 

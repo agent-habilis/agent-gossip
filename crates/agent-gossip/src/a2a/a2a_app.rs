@@ -291,26 +291,14 @@ impl QueuedLeg {
     }
 }
 
-/// The legs at the head of one task queue whose send has an outcome, in order: the ones that the
-/// record takes. A leg without an outcome stops the walk, and each other leg is dropped.
-fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<(u64, DeliveredLeg)> {
-    let mut ready = Vec::new();
-    while let Some(head) = queue.front_mut() {
-        let outcome = head.poll_outcome();
-        if outcome == SendOutcome::Pending {
-            break;
-        }
-        let Some(QueuedLeg {
-            send_order, leg, ..
-        }) = queue.pop_front()
-        else {
-            break;
-        };
-        if outcome == SendOutcome::Counts {
-            ready.push((send_order, leg));
-        }
+/// The legs at the head of one task queue whose send has an outcome, in order. A leg without an
+/// outcome stops the walk.
+fn take_settled_head(queue: &mut VecDeque<QueuedLeg>) -> Vec<QueuedLeg> {
+    let mut settled = Vec::new();
+    while let Some(leg) = queue.pop_front_if(|head| head.poll_outcome() != SendOutcome::Pending) {
+        settled.push(leg);
     }
-    ready
+    settled
 }
 
 impl A2aApp {
@@ -459,18 +447,39 @@ impl A2aApp {
             });
     }
 
-    /// The legs at the head of each task queue that the record takes, in the order they were sent
+    /// The legs at the head of each task queue whose send has an outcome, in the order they were sent
     /// (across the tasks too: the order of the queues in the map does not show). A leg whose send
-    /// has no outcome yet holds back the legs of its own task behind it, and no other. A leg that
-    /// the record does not take is dropped, and a queue that is empty is removed.
-    pub(crate) fn take_delivered_legs(&mut self) -> Vec<DeliveredLeg> {
-        let mut ready = Vec::new();
+    /// has no outcome yet holds back the legs of its own task behind it, and no other. A queue that
+    /// is empty is removed.
+    fn take_settled_legs(&mut self) -> Vec<QueuedLeg> {
+        let mut settled = Vec::new();
         for queue in self.own_legs.values_mut() {
-            ready.extend(take_settled_head(queue));
+            settled.extend(take_settled_head(queue));
         }
         self.own_legs.retain(|_, queue| !queue.is_empty());
-        ready.sort_by_key(|(send_order, _)| *send_order);
-        ready.into_iter().map(|(_, leg)| leg).collect()
+        settled.sort_by_key(|queued| queued.send_order);
+        settled
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_delivered_legs(&mut self) -> Vec<DeliveredLeg> {
+        let mut settled = self.take_settled_legs();
+        settled.retain(|queued| queued.outcome == SendOutcome::Counts);
+        settled.into_iter().map(|queued| queued.leg).collect()
+    }
+
+    /// Bring a leg that left the queue to the record. A dropped one never reached the peer as far as
+    /// this node knows, and its agent heard so: the record keeps only the seq of a result.
+    fn settle_leg(&mut self, mut queued: QueuedLeg) {
+        let is_dropped = queued.poll_outcome() == SendOutcome::Dropped;
+        let DeliveredLeg { echo, task_id } = queued.leg;
+        if !is_dropped {
+            broadcast_params::ingest_own_leg(self, &echo, &task_id);
+        } else if let Some(seq) = task_record::own_result_seq(&echo)
+            && let Some(rec) = self.tasks.get_mut(&task_id)
+        {
+            rec.seqs.drop_result(seq);
+        }
     }
 
     /// The seq of the last own result of `task_id` that the peer got or can still get, and 0 for
@@ -504,29 +513,23 @@ impl A2aApp {
     /// Ingest the own legs of `task_id` that wait on their delivery verdict, as delivered. Two
     /// callers, on the worker's side only: a new message of the initiator, which comes after those
     /// legs on this side, and the completion that the daemon sends on an approval, which counts at
-    /// once as a cancel does. A leg whose send already failed is dropped, unless it is the result
-    /// that `approved` means: the approval proves that this one reached the initiator, whatever its
-    /// verdict said. The receipt of a leg can come after the peer's answer to it, and the answer
-    /// must find the record where the leg put it.
+    /// once as a cancel does. A leg whose send already failed is dropped, in the queue or before,
+    /// unless it is the result that `approved` names: a node of this version names only a result that
+    /// it holds, so this one arrived, whatever its verdict said. The receipt of a leg can come after
+    /// the peer's answer to it, and the answer must find the record where the leg put it.
     pub(crate) fn settle_own_legs_of(
         &mut self,
         task_id: &TaskId,
         approved: Option<ApprovedResult>,
     ) {
-        let Some(queue) = self.own_legs.remove(task_id) else {
-            return;
-        };
-        for mut queued in queue {
-            // A leg that does not count never reached the peer as far as this node knows, and its
-            // agent heard so. An approval proves only the result it approves, not a later leg.
-            let is_dropped = queued.poll_outcome() == SendOutcome::Dropped;
-            let leg = queued.leg;
-            let is_proven = task_record::own_result_seq(&leg.echo).is_some_and(|seq| {
-                approved.is_some_and(|approved| approved.other_than(seq).is_none())
-            });
-            if !is_dropped || is_proven {
-                broadcast_params::ingest_own_leg(self, &leg.echo, &leg.task_id);
-            }
+        for queued in self.own_legs.remove(task_id).unwrap_or_default() {
+            self.settle_leg(queued);
+        }
+        // Judged behind the whole queue, so that the answer does not depend on when it was drained.
+        if let Some(approved) = approved {
+            task_record::take_proven_result(&mut self.tasks, task_id, approved);
+        } else if let Some(rec) = self.tasks.get_mut(task_id) {
+            rec.seqs.forget_dropped_result();
         }
     }
 
@@ -590,8 +593,8 @@ impl A2aApp {
 
     /// Ingest the own task legs that the record takes since the last call.
     pub(crate) fn drain_delivered_legs(&mut self) {
-        for DeliveredLeg { echo, task_id } in self.take_delivered_legs() {
-            broadcast_params::ingest_own_leg(self, &echo, &task_id);
+        for queued in self.take_settled_legs() {
+            self.settle_leg(queued);
         }
     }
 
