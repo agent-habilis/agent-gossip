@@ -116,6 +116,8 @@ habilis-network-property.workspace = true
 habilis-network-protocol = { workspace = true, features = ["test-fixtures"] }
 insta.workspace = true
 sha2.workspace = true
+# `tests/git_stamp.rs` runs the stamp of `build.rs` on a checkout of its own.
+vergen-gitcl = { version = "9", features = ["build"] }
 # The in-process harness (`agent_gossip_test_fixtures::InProcNode`) drives
 # `api::MeshSession` async, so the test crates need a runtime + the
 # `#[tokio::test]` macro. Same major as the lib dep — no new dup version. `test-util` is for
