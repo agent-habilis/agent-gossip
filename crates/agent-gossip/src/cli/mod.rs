@@ -19,6 +19,7 @@ pub(crate) mod args;
 mod base_check;
 pub(crate) mod bell;
 mod create;
+mod daemon_health;
 pub(crate) mod daemon_ownership;
 mod detach;
 mod discover;

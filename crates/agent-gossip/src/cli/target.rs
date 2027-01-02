@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use super::daemon_health::DaemonHealth;
 use super::daemon_ownership::DaemonOwnership;
 
 /// One live daemon on this machine, resolved from its record in the registry. `mesh`
@@ -31,4 +32,6 @@ pub(crate) struct Target {
     pub(super) start: u64,
     /// The session that owns the daemon and the MCP server that holds it, as its state file records.
     pub(super) ownership: DaemonOwnership,
+    /// What the state file says of the binary and of the last write. `None` before the daemon serves.
+    pub(super) health: Option<DaemonHealth>,
 }

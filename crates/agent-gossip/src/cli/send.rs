@@ -1,8 +1,10 @@
 use anyhow::Result;
-use habilis_network::protocol::Nickname;
+use habilis_network::protocol::{MeshId, Nickname};
 use habilis_network::runtime::ipc;
 use habilis_network::runtime::ipc::{Addressed, IpcError};
 use serde::Serialize;
+
+use super::session;
 
 /// [`habilis_network::runtime::ipc::send`] with this CLI's remedy appended.
 ///
@@ -15,6 +17,7 @@ pub(crate) async fn send<Payload>(command: &Payload, nickname: &Nickname) -> Res
 where
     Payload: Serialize + Addressed,
 {
+    warn_of_health(command.mesh_id().map(MeshId::as_str), nickname);
     ipc::send(&crate::runtime_base(), command, nickname)
         .await
         .map_err(|error| {
@@ -26,4 +29,16 @@ where
                  `agent-gossip join {{hash}} --nickname {nickname}`."
             )
         })
+}
+
+/// Say, before the command goes out, that its daemon runs another binary or answers nothing: the
+/// command that follows can then wait on that daemon with no other word.
+fn warn_of_health(mesh: Option<&str>, nickname: &Nickname) {
+    let Some((pid, health)) = session::health_of(mesh, nickname.as_str()) else {
+        return;
+    };
+    let lines = [health.silence(pid), health.version_gap(crate::version())];
+    for line in lines.into_iter().flatten() {
+        crate::status::warn(&format!("<{nickname}>: {line}."));
+    }
 }
