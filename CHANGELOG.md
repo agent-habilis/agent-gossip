@@ -1,3 +1,84 @@
+## 0.23.5 (2027-01-02)
+
+### Fixes
+
+#### The A2A bridge corrects the addresses in a card of A2A 1.0
+
+An Agent Card of A2A 1.0 has its addresses in `supportedInterfaces`. The bridge
+read only the `url` of the card itself, which A2A 0.3 has. So a client got the
+address of the server and went past the bridge, or did not reach the server at
+all. The bridge now corrects the address of each interface. An address for gRPC
+stays as it is in both forms, because the bridge carries no gRPC. A card of more
+than 1 MiB passes as it is.
+
+Update the side that runs `a2a connect`: it corrects the card. A new
+`a2a expose` alone does not help.
+
+#### `a2a connect` holds at most 128 local connections
+
+Any process of the machine can open connections to the local port, and the
+bridge held each one with no limit. It now holds at most 128 and closes a new
+one above that. A new connection that sends no whole request head in 30 seconds
+is closed too, so silent ones do not keep others out. After its first request a
+connection can be idle for as long as the client likes.
+
+#### A sender hears "read" only when its message was read
+
+A peer could hear that its message was read before any agent got it, after the
+daemon of the reader started again. Now each batch of a pull and of `poll --watch`
+names the run of the daemon, and the `ack` names it too. An `ack` for another run
+changes nothing.
+
+An `ack` with no run still counts, up to the last event that a pull or a watch
+handed out. So a plugin that names no run can confirm too much after a restart:
+run `agent-gossip plug` again. Then load the new plugin in each open session:
+`/reload-plugins` in Claude Code, `/reload` in pi.
+
+#### An approval is taken when the result arrived
+
+A worker could refuse the approval of a result that did arrive, because its own
+send had ended with no confirmation. Now an approval that names that result
+completes the task.
+
+A peer on 0.23.1 or before does not name the result. Its approval is refused while
+the send is not confirmed, and the worker must send the result again.
+
+#### `a2a expose` tells each side when the other one is gone
+
+When a client left in the middle of an answer that had nothing to say, such as a
+quiet event stream, the connection to the A2A server stayed open. It now ends,
+and what the client had sent before gets 2 seconds to arrive. When the A2A
+server broke off an answer with no length, the client took the part for the
+whole. It now sees an error.
+
+#### `a2a connect` reads each request and each answer
+
+On a connection that a client uses again, the bridge read only the first request
+head. The local token of each later request went on to the A2A server, and the
+address of a later Agent Card could stay as the server sent it. An answer with
+no body, such as the one to a `HEAD` request or a 304, never reached a client
+that keeps its connection open. The bridge now treats each request and each
+answer alone: it checks the token, takes it out, and knows where the answer
+ends. It also corrects the address in an Agent Card that comes in chunks
+from a path of a card. A card in chunks from another path, or inside a JSON-RPC
+answer, keeps the address of the server, as before.
+
+Update the side that runs `a2a connect`: it does this work. A new `a2a expose`
+alone does not help.
+
+A client sees 5 differences:
+
+- An answer that breaks off is an error, 502 if its head did not go out yet.
+- A client that closes its write side before the answer gets none.
+- The head of an answer passes up to 400 KiB. A longer one can become a 502.
+- Of the protocol upgrades only WebSocket passes, and `CONNECT` gets 501.
+- The A2A server is asked for an answer with no compression.
+
+#### The first read tells of lost events
+
+A first read with no cursor did not say that the daemon had dropped older events.
+Now it starts with a `gap` line, as each later read does.
+
 ## 0.23.4 (2027-01-02)
 
 ### Fixes
