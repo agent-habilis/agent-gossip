@@ -158,8 +158,7 @@ the git cache, so your change compiles against nothing and the app silently
 keeps the old behaviour. Carrying an engine fix across means releasing a new
 engine tag and bumping the `tag` in `Cargo.toml` and in
 `crates/agent-gossip-wasm-client/Cargo.toml`, in step with `agent-share`, which
-pins the same tag. A pin by `rev` is for the time until the engine releases the commit:
-move it to the tag then.
+pins the same tag.
 
 There is **no `[patch.crates-io]` table**, and re-adding one is the mistake to
 avoid rather than the rule to follow. `50bdc88` dropped the direct `iroh`
