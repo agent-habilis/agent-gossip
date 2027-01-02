@@ -13,7 +13,7 @@ generated:
 
 # Decision
 
-The suite in `e2e/` runs as the normal account on each host. It shares `/tmp/agent-gossip-<uid>` with the live agents of that account. Two other designs were refused: a separate user for the tests, and a separate `AGENT_GOSSIP_RUNTIME_DIR` for each run.
+The suite in `e2e/` runs as the normal account on each host. It shares the runtime folder with the live agents of that account: `/tmp/agent-gossip-<uid>`, or the absolute path in `AGENT_GOSSIP_RUNTIME_DIR` if that is set. Two other designs were refused: a separate user for the tests, and a separate `AGENT_GOSSIP_RUNTIME_DIR` for each run.
 
 # Why
 

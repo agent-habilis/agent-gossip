@@ -650,3 +650,6 @@ Do not record what the code or git history already says plainly, guesses, or not
 
 Never write secrets, tokens, passwords, or keys: the notes go into git.
 <!-- agent-knowledge:end -->
+
+Without the MCP tools, edit the notes as files, then run `agent-knowledge lint --fix`: it checks the
+notes and writes the indexes again. `agent-knowledge plug` adds the tools to your harness.

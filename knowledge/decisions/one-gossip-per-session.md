@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: A session is in one gossip at a time
-description: A create or a join while the session is in a gossip is refused, not switched silently, and the rule lives in the session layer.
+description: A create, or a join of another gossip, while the session is in one is refused, not switched silently, and the rule lives in the session layer.
 tags:
   - session
   - mcp
@@ -15,6 +15,8 @@ generated:
 # Decision
 
 A harness session is in at most one gossip. A create, a join or a topic join while it is in one is refused with "already in … leave first".
+
+One join is not refused: `join_gossip` or `topic_gossip` for the gossip that the session is in already, with the same nickname or none. It gives back the running membership, so a retry is safe. Another nickname is refused.
 
 # Why
 
