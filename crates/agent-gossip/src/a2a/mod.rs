@@ -11,6 +11,7 @@ pub use self::model::{
 pub(crate) mod a2a_app;
 pub(crate) mod a2a_binding;
 pub(crate) mod approval_verdict;
+pub(crate) mod ask_budget;
 pub(crate) mod broadcast_params;
 pub(crate) mod card;
 pub(crate) mod decided;
@@ -23,7 +24,6 @@ pub(crate) mod node;
 pub(crate) mod poll_read;
 pub(crate) mod reader_asks;
 pub(crate) mod receipt;
-pub(crate) mod repair_budget;
 pub(crate) mod result_chain;
 pub(crate) mod rpc_error;
 pub(crate) mod send_outcome;
@@ -33,6 +33,8 @@ pub(crate) mod session_request;
 pub(crate) mod state_refusal_reply;
 /// The parameters of a task status update.
 pub mod status_update_params;
+pub(crate) mod telemetry_asks;
+pub(crate) mod telemetry_report;
 pub use self::frame_payload_error::FramePayloadError;
 pub(crate) mod surfaced_event;
 pub(crate) mod task_list_file;

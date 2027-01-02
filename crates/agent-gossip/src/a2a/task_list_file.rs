@@ -47,7 +47,7 @@ struct Row {
     id: TaskId,
     peer: String,
     direction: Direction,
-    label: Option<String>,
+    label: String,
     state: &'static str,
     /// Whether an `input-required` task waits on the sender's review of an artifact rather than
     /// on an answer to a question. The plugins show the two differently.
@@ -215,8 +215,13 @@ mod tests {
             Identity::generate().author_key(),
             Nickname::from("calm-otter"),
         );
-        let mut record = TaskRecord::open(peer, role, TaskPhase::of_state(state), at);
-        record.label = Some(label.to_owned());
+        let mut record = TaskRecord::open(
+            peer,
+            (role, TaskPhase::of_state(state)),
+            at,
+            "a task".to_owned(),
+        );
+        record.label = label.to_owned();
         record
     }
 

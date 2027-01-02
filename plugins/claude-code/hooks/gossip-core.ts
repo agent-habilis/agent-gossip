@@ -30,7 +30,7 @@ export interface TaskRow {
   peer: string;
   /** `sent` on the initiator's side, `received` on the worker's. */
   direction: 'sent' | 'received';
-  label?: string | null;
+  label: string;
   /** The task's state, by its friendly name: `working`, `input-required`, `completed`, … */
   state: string;
   /** An `input-required` task waits on the review of a result, not on the answer to a question. */
@@ -519,7 +519,7 @@ export function trackedTaskOf(row: TaskRow, gossip: string, rank: number): Track
     taskId: row.id,
     gossip,
     counterparty: row.peer || 'peer',
-    label: (row.label || row.id).replace(/\s+/g, ' ').trim(),
+    label: row.label.replace(/\s+/g, ' ').trim(),
     progress: typeof row.progress === 'number' ? Math.max(0, Math.min(100, Math.round(row.progress))) : undefined,
     updatedAt: rank,
   };

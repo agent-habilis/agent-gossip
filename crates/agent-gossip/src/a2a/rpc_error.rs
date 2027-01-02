@@ -95,6 +95,20 @@ impl RpcError {
             message: format!("not permitted over gossip: {method}"),
         }
     }
+
+    pub(crate) fn too_many_asks(method: &str) -> Self {
+        RpcError {
+            code: -32003,
+            message: format!("too many {method} asks: ask again later"),
+        }
+    }
+
+    pub(crate) fn observer_refuses(method: &str) -> Self {
+        RpcError {
+            code: -32003,
+            message: format!("this peer only observes the gossip and takes no {method}"),
+        }
+    }
 }
 
 /// One A2A operation the HTTP binding hands to the event loop. The URL names
@@ -274,9 +288,7 @@ pub(crate) fn task_object(task_id: &TaskId, rec: &TaskRecord, mesh: &MeshId) -> 
     if !phase.waiting().is_nobody() {
         metadata[META_WAITING] = Value::from(phase.waiting().as_str());
     }
-    if let Some(label) = &rec.label {
-        metadata[META_LABEL] = Value::from(label.as_str());
-    }
+    metadata[META_LABEL] = Value::from(rec.label.as_str());
     if let Some(text) = &rec.status_text {
         metadata[META_STATUS_TEXT] = Value::from(text.as_str());
         if rec.status_truncated {
@@ -624,9 +636,9 @@ mod cancel_tests {
     fn record(state: TaskState) -> TaskRecord {
         TaskRecord::open(
             (key(), Nickname::from("bob")),
-            TaskRole::Receiver,
-            TaskPhase::of_state(state),
+            (TaskRole::Receiver, TaskPhase::of_state(state)),
             Instant::now(),
+            "a task".to_owned(),
         )
     }
 

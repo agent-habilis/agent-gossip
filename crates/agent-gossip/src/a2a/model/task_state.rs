@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// [`TaskState::friendly_name`] keeps the friendly kebab name for
 /// our own `--output json` stream and CLI, which are the agent API, not A2A.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum TaskState {
     /// Wire value `TASK_STATE_UNSPECIFIED`; the proto default, meaning none was set.

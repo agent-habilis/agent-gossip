@@ -27,10 +27,10 @@ use agent_gossip::harness::test_key::{self, CraftedMsg, SliceParams};
 use agent_gossip::{Channel, OutputEvent};
 use agent_gossip_test_fixtures as common;
 use common::{InProcNode, MSG_TIMEOUT, POLL};
-use habilis_network::protocol::{AuthorKey, Nickname};
+use habilis_network::protocol::{AuthorKey, MeshId, Nickname};
 use habilis_network::util::tuning;
 use habilis_network::x25519_dalek::PublicKey;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A victim + attacker pair on a fresh loopback mesh, **meshed** (a warmup
 /// from the attacker is observed by the victim) so injected bytes are
@@ -651,7 +651,7 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
         "the result never reached the review"
     );
     let mut message = serde_json::to_value(status_update_params::send_message_payload(
-        &agent_gossip::MeshId::from(initiator.mesh.as_str()),
+        &MeshId::from(initiator.mesh.as_str()),
         Some(&task_id),
         "approved",
         None,
@@ -673,7 +673,7 @@ async fn an_approval_that_the_overlay_lost_is_sent_again() {
         Duration::from_secs(3),
     );
     let answered = initiator.session.a2a_call(call).await;
-    let lost: serde_json::Value =
+    let lost: Value =
         answered.expect("the initiator session stays connected to the mesh for the whole test");
     assert!(
         lost["error"]["message"]
@@ -2049,4 +2049,87 @@ async fn cross_author_group_reuse_cannot_corrupt_a_genuine_body() {
     );
     victim.leave().await;
     attacker.leave().await;
+}
+
+/// The params of a `method` call about the task `id`.
+fn params_about(mesh: &MeshId, method: &str, id: &str) -> Value {
+    if method != "SendMessage" {
+        return json!({ "id": id });
+    }
+    let payload = status_update_params::send_message_payload(mesh, None, "go on", None);
+    let mut message = json!(payload);
+    message["taskId"] = json!(id);
+    json!({ "message": message })
+}
+
+/// The screen of a gossip hears of a task that it has no part in. What it hears must not be a way
+/// into the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_of_a_task_opens_nothing() {
+    let mut initiator = InProcNode::create("adv-digest").await;
+    let mut worker = InProcNode::join(&initiator.mesh, "adv-digest-wrk").await;
+    let watcher = InProcNode::join(&initiator.mesh, "adv-digest-atk").await;
+    common::warm_up(&watcher, &mut [&mut initiator, &mut worker]).await;
+    let created = initiator.create_task(&worker.nickname, "the brief").await;
+    let task_id = created["result"]["task"]["id"]
+        .as_str()
+        .expect("a created task always reports its id in the JSON-RPC result")
+        .to_owned();
+    assert!(
+        worker.wait_task_message(MSG_TIMEOUT).await,
+        "worker never received the brief"
+    );
+    watcher.await_peer_card(&worker.nickname).await;
+
+    let told = watcher
+        .a2a_call_retrying(&worker.nickname, "mesh/telemetry.get", json!({}))
+        .await;
+    let digest = told["result"]["tasks"][0]["digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the worker tells of its task: {told}"))
+        .to_owned();
+    assert!(!told.to_string().contains(&task_id), "{told}");
+    let hyphenated = format!(
+        "{}-{}-{}-{}-{}",
+        &digest[..8],
+        &digest[8..12],
+        &digest[12..16],
+        &digest[16..20],
+        &digest[20..]
+    );
+    let unknown = TaskId::random().as_str().to_owned();
+
+    let mut calls = 0;
+    for method in ["GetTask", "CancelTask", "SubscribeToTask", "SendMessage"] {
+        let refusal_of = async |id: &str| {
+            let params = params_about(watcher.session.mesh_id(), method, id);
+            let reply = watcher
+                .a2a_call_retrying(&worker.nickname, method, params)
+                .await;
+            assert!(reply.get("result").is_none(), "{method} {id}: {reply}");
+            reply["error"]["code"].clone()
+        };
+        let of_unknown = refusal_of(&unknown).await;
+        for form in [&digest, &hyphenated] {
+            assert_eq!(
+                refusal_of(form).await,
+                of_unknown,
+                "{method} answers the digest as it answers an id that no task has"
+            );
+            calls += 1;
+        }
+    }
+    assert_eq!(calls, 8, "each method got both forms");
+
+    let still = initiator
+        .a2a_call_retrying(&worker.nickname, "GetTask", json!({ "id": task_id }))
+        .await;
+    assert_eq!(
+        still["result"]["status"]["state"], "TASK_STATE_SUBMITTED",
+        "the task is where the brief left it: {still}"
+    );
+
+    initiator.leave().await;
+    worker.leave().await;
+    watcher.leave().await;
 }

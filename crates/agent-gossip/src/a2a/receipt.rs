@@ -45,7 +45,12 @@ pub(crate) async fn send_read_receipts(
     state: &mut EventLoopState,
     context: &HandlerCtx<'_>,
 ) {
-    for (to, ref_id) in app.surfaced.take_read_targets(&context.our_pubkey) {
+    // Taken for an observer too, so that the list of the owed ones does not grow.
+    let targets = app.surfaced.take_read_targets(&context.our_pubkey);
+    if app.role().is_observer() {
+        return;
+    }
+    for (to, ref_id) in targets {
         let receipt = Receipt {
             ref_id,
             state: ReceiptState::Read,

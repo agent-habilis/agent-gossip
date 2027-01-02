@@ -350,6 +350,7 @@ fn reply_limit(tuning: &DaemonTuning, command: &IpcCommand) -> Duration {
         | IpcCommand::Ping { .. }
         | IpcCommand::Broadcast { .. }
         | IpcCommand::Peers { .. }
+        | IpcCommand::Telemetry { .. }
         | IpcCommand::StateMerge { .. }
         | IpcCommand::StateGet { .. }
         | IpcCommand::MetaMerge { .. }

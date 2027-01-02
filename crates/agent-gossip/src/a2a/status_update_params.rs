@@ -509,6 +509,22 @@ pub fn task_label(message: &Message) -> Option<String> {
     clean_label(message.metadata.as_ref()?.get(META_LABEL)?.as_str()?)
 }
 
+/// The label of a brief that names none: its first line of text, so both task lists show what the
+/// task is rather than its id. A brief with no text is named by its file, or as data.
+#[must_use]
+pub(crate) fn brief_label(parts: &[Part]) -> String {
+    let mut texts = parts.iter().filter_map(|part| part.text.as_deref());
+    let first_line = texts.find_map(|text| text.lines().find_map(clean_label));
+    let mut files = parts.iter().filter_map(|part| part.filename.as_deref());
+    let file = || files.find_map(clean_label);
+    label_or_data(first_line.or_else(file))
+}
+
+/// A task always has a description, so one with no text to show says that it is data.
+pub(crate) fn label_or_data(label: Option<String>) -> String {
+    label.unwrap_or_else(|| "data".to_owned())
+}
+
 /// `raw` as a task label: control characters stripped, length capped, `None`
 /// when nothing is left.
 #[must_use]

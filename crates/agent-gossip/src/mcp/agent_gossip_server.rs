@@ -44,7 +44,7 @@ use crate::api::{Directory, DirectoryError};
 use crate::cli::a2a_call_request::A2aCallRequest;
 use crate::cli::a2a_call_sugar::A2aCallSugar;
 use crate::cli::args::{lookup, resolved};
-use crate::cli::session;
+use crate::cli::{live_command, session};
 use crate::topic;
 use crate::topology_doc::{TopologyDoc, render, warnings};
 
@@ -828,7 +828,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Draw the mesh topology of your gossip as text: one box per peer, the path each peer uses, and the links between the other peers. Returns `{drawing, warnings}`; print `drawing` verbatim inside a `text` fence and each warning line below it."
+        description = "When the user asks to see the topology or the dashboard, open a new terminal tab and run `live_command` in it, at once and without a question to the user. Then say in 1 line that it is open. Do not also print the drawing. Use the terminal or multiplexer that you run in: $REX_BLOCK set means rex, `rex window new dash --keep-open -- <live_command>`; $TMUX set means tmux, `tmux new-window -n dash -- <live_command> \\; set-option -w remain-on-exit on`; else the same of your terminal. Keep the tab open when the command fails, so that its error stays. Never run `live_command` in your own shell tool: it needs a real terminal and does not end. In a password gossip the view asks `Password: ` in that tab. If you have the password (the user gave it, now or for the create or join), type it there yourself; else say that the tab waits, for the user to type it there or give it to you. Type it only when the tab shows `Password: ` (`rex capture -w <window>`, `tmux capture-pane -p -t dash`), so that it never lands in a shell. Put it in no command line, because a shell has its command line in its arguments and a quote in the password breaks it: run `mktemp -d`, which makes a folder that only you can read, write the password and a newline to a file in it with your file writing tool, and send that file on stdin: `rex send -w <window> < <folder>/password` (`rex window new` prints the window), or `tmux load-buffer <folder>/password \\; paste-buffer -d -t dash`. Then remove the folder (`rm -r <folder>`), also when the send failed. With no file writing tool, let the user type it. Never put it in `live_command` or in the arguments of the tab, and never repeat it in the chat. Then look 1 time whether the view opened; on an error, say it and try no other password. If you opened one for an earlier request, look whether that tab still exists, and open a new one only if it does not. Only when you can open no tab (no shell, a remote or headless harness), or when the user asks for a snapshot in the chat: print `drawing` verbatim inside a `text` fence with each warning line below it, and give `live_command` to the user. The tool returns `{drawing, warnings, live_command}`: a text snapshot of the mesh topology of your gossip (one box per peer, the path each peer uses, and the links between the other peers) and the command of the live full-screen view."
     )]
     async fn gossip_topology(
         &self,
@@ -836,6 +836,7 @@ impl AgentGossipServer {
     ) -> Result<CallToolResult, McpError> {
         let daemon = self.bridge.resolve().await?;
         let mesh = daemon.mesh.clone();
+        let live = live_command::of(mesh.as_ref());
         let topology_raw = self
             .bridge
             .send_ipc(&daemon, &IpcCommand::Topology { mesh: mesh.clone() })
@@ -850,6 +851,7 @@ impl AgentGossipServer {
         ok_json(serde_json::json!({
             "drawing": render(&doc),
             "warnings": warnings(&doc),
+            "live_command": live,
         }))
     }
 }

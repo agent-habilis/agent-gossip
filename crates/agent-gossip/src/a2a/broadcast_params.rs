@@ -216,7 +216,7 @@ pub(crate) enum FailureLog {
 impl FailureLog {
     /// The level for a request of `method` and for the reply that answers it.
     pub(crate) fn of(method: &str) -> Self {
-        if method == served::READER_GET {
+        if method == served::READER_GET || method == served::TELEMETRY_GET {
             Self::Debug
         } else {
             Self::Warn
@@ -1970,20 +1970,21 @@ fn stamp_send_message(
             .clone()
             .ok_or_else(|| RpcError::invalid_params("the peer of a new task has no name"))?;
         let task_id = crate::a2a::TaskId::random();
+        let named = message["metadata"][META_LABEL]
+            .as_str()
+            .and_then(status_update_params::clean_label);
+        // Parts that do not parse name nothing: the send refuses them later.
+        let parts: Vec<crate::a2a::Part> =
+            serde_json::from_value(message["parts"].clone()).unwrap_or_default();
+        let label = named.unwrap_or_else(|| status_update_params::brief_label(&parts));
+        ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
         let mut rec = TaskRecord::open(
             (peer.key, name),
-            task_record::TaskRole::Initiator,
-            TaskPhase::Offered,
+            (task_record::TaskRole::Initiator, TaskPhase::Offered),
             Instant::now(),
+            label,
         );
         rec.seqs.apply(1);
-        rec.label = message["metadata"][META_LABEL]
-            .as_str()
-            .and_then(status_update_params::clean_label)
-            .or_else(|| brief_label(message));
-        if let Some(label) = &rec.label {
-            ensure_metadata(message)[META_LABEL] = serde_json::Value::from(label.as_str());
-        }
         app.tasks.insert(task_id.clone(), rec);
         (task_id.clone(), 1, Some(task_id))
     } else {
@@ -2060,18 +2061,6 @@ fn ensure_metadata(message: &mut serde_json::Value) -> &mut serde_json::Value {
     &mut message["metadata"]
 }
 
-/// The label of a brief that names none: its first line of text, so both task lists show what the
-/// task is rather than its id.
-fn brief_label(message: &serde_json::Value) -> Option<String> {
-    let parts = message["parts"].as_array()?;
-    let mut lines = parts
-        .iter()
-        .filter_map(|part| part["text"].as_str())
-        .flat_map(str::lines);
-    let first_line = lines.find(|line| !line.trim().is_empty())?;
-    status_update_params::clean_label(first_line)
-}
-
 /// The sender's own side of a `SendMessage` that left: a `task` event (kind message) on its ring,
 /// so its task list shows the task the moment it is sent, not when the worker first answers. Its
 /// own event never wakes or pushes; a brief the worker refuses is ended by `withdraw_opening`.
@@ -2101,7 +2090,7 @@ fn surface_own_send(own: &OwnSend<'_>, app: &A2aApp) {
     let mesh = own.mesh.as_str().to_owned();
     let author = own.author.as_str().to_owned();
     let peer = rec.peer.as_str().to_owned();
-    let label = rec.label.clone();
+    let label = Some(rec.label.clone());
     app.output.task_message(emission::OutputEvent::TaskMessage {
         id,
         ts: habilis_network::protocol::UnixSecs::now(),
@@ -3477,9 +3466,9 @@ mod open_task_gate_tests {
     fn working_task_of(peer_key: AuthorKey) -> TaskRecord {
         TaskRecord::open(
             (peer_key, Nickname::from("bob")),
-            TaskRole::Initiator,
-            TaskPhase::of_state(TaskState::Working),
+            (TaskRole::Initiator, TaskPhase::of_state(TaskState::Working)),
             Instant::now(),
+            "a task".to_owned(),
         )
     }
 
@@ -3729,11 +3718,7 @@ mod stamp_tests {
             "the record starts submitted"
         );
         assert_eq!(rec.role, TaskRole::Initiator, "this node opened it");
-        assert_eq!(
-            rec.label.as_deref(),
-            Some("docs"),
-            "the record keeps the label of the brief"
-        );
+        assert_eq!(rec.label, "docs", "the record keeps the label of the brief");
         assert_eq!(rec.seqs.sent(), 1, "the record counts the opening");
     }
 
@@ -3752,14 +3737,40 @@ mod stamp_tests {
             .expect("an opening reports the task it made");
 
         assert_eq!(
-            app.tasks[&opened].label.as_deref(),
-            Some("Compute 10!"),
+            app.tasks[&opened].label, "Compute 10!",
             "the record takes the first line that has text"
         );
         assert_eq!(
             params["message"]["metadata"][META_LABEL], "Compute 10!",
             "the worker gets the same label"
         );
+    }
+
+    #[test]
+    fn a_brief_with_no_text_is_still_described() {
+        for (part, described) in [
+            (
+                serde_json::json!({ "url": "u", "filename": "plan.pdf" }),
+                "plan.pdf",
+            ),
+            (serde_json::json!({ "data": { "n": 1 } }), "data"),
+        ] {
+            let mut app = A2aApp::new();
+            let mut params = send(&serde_json::json!({ "messageId": "m1", "parts": [part] }));
+
+            let opened = stamp_send_message(&mut params, &bob(), &mut app)
+                .expect("an opening is admitted")
+                .expect("an opening reports the task it made");
+
+            assert_eq!(
+                app.tasks[&opened].label, described,
+                "the record says what the brief holds"
+            );
+            assert_eq!(
+                params["message"]["metadata"][META_LABEL], described,
+                "the worker is told the same"
+            );
+        }
     }
 
     /// The sender's own brief lands on its ring the moment it leaves, as a `task` event to the
@@ -4167,7 +4178,7 @@ mod agent_leg_refusal_tests {
         let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
         app.tasks.insert(
             task_id.clone(),
-            TaskRecord::open(peer, role, phase, Instant::now()),
+            TaskRecord::open(peer, (role, phase), Instant::now(), "a task".to_owned()),
         );
         (app, task_id)
     }
@@ -4627,15 +4638,15 @@ mod unconfirmed_leg_tests {
             let now = Instant::now();
             let of_worker = TaskRecord::open(
                 (initiator.author_key(), Nickname::from("bob")),
-                TaskRole::Receiver,
-                phase,
+                (TaskRole::Receiver, phase),
                 now,
+                "a task".to_owned(),
             );
             let of_initiator = TaskRecord::open(
                 (worker.author_key(), Nickname::from("alice")),
-                TaskRole::Initiator,
-                phase,
+                (TaskRole::Initiator, phase),
                 now,
+                "a task".to_owned(),
             );
             let mut worker_app = A2aApp::new();
             worker_app.tasks.insert(task_id.clone(), of_worker);
@@ -4869,7 +4880,12 @@ mod approval_tests {
         let mut app = A2aApp::new();
         let task_id = TaskId::random();
         let peer = (AuthorKey::from([0xb0; 32]), Nickname::from("bob"));
-        let mut rec = TaskRecord::open(peer, TaskRole::Initiator, phase, Instant::now());
+        let mut rec = TaskRecord::open(
+            peer,
+            (TaskRole::Initiator, phase),
+            Instant::now(),
+            "a task".to_owned(),
+        );
         // A task gets into review only with a result.
         rec.seqs.take_in_result(1, None);
         app.tasks.insert(task_id.clone(), rec);
@@ -4885,9 +4901,9 @@ mod approval_tests {
         let alice = AuthorKey::from([0xa1; 32]);
         let mut served = TaskRecord::open(
             (alice, Nickname::from("alice")),
-            TaskRole::Receiver,
-            TaskPhase::InReview,
+            (TaskRole::Receiver, TaskPhase::InReview),
             Instant::now(),
+            "a task".to_owned(),
         );
         served.seqs.apply(2);
         worker.tasks.insert(task_id.clone(), served);
@@ -5159,9 +5175,9 @@ mod own_end_tests {
         let mut app = A2aApp::new();
         let record = TaskRecord::open(
             (peer.author_key(), Nickname::from("calm-otter")),
-            TaskRole::Receiver,
-            TaskPhase::Offered,
+            (TaskRole::Receiver, TaskPhase::Offered),
             Instant::now(),
+            "a task".to_owned(),
         );
         app.tasks.insert(task_id.clone(), record);
         let mesh = MeshId::from("test");

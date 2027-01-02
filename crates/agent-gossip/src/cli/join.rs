@@ -7,6 +7,19 @@ use habilis_network::runtime::JoinParams;
 use super::args::SharedServerOpts;
 use super::run_session::run_session;
 
+/// What of `target` is password-protected, if anything is.
+pub(super) fn password_need(target: &JoinTarget) -> Option<&'static str> {
+    match target {
+        JoinTarget::Mesh(id) => {
+            let mesh = LockedMesh::from_str(id.as_str());
+            mesh.is_ok_and(|mesh| mesh.requires_password())
+                .then_some("gossip")
+        }
+        JoinTarget::Invite(invite) => invite.requires_password().then_some("invite"),
+        _ => None,
+    }
+}
+
 /// Join an existing mesh by its identifier, a domain, or a
 /// supported git repo URL. The mesh's config (lookups) is decoded from
 /// the id — `join` takes no lookup flags.
@@ -23,19 +36,10 @@ pub(super) async fn join(
     // requirement (there is no interactive prompt). Both join-target variants
     // can be password-protected (a mesh id or an invite), so classify
     // either before erroring.
-    if password.is_none() {
-        let requires: Option<&str> = match &target {
-            JoinTarget::Mesh(id) => {
-                let mesh = LockedMesh::from_str(id.as_str());
-                mesh.is_ok_and(|mesh| mesh.requires_password())
-                    .then_some("gossip")
-            }
-            JoinTarget::Invite(invite) => invite.requires_password().then_some("invite"),
-            _ => None,
-        };
-        if let Some(what) = requires {
-            password = Some(super::password_flag::require_password(what)?);
-        }
+    if password.is_none()
+        && let Some(what) = password_need(&target)
+    {
+        password = Some(super::password_flag::require_password(what)?);
     }
     // `join` never advertises — that is a create-time decision.
     let resolved = JoinParams::new(target, nickname, password).resolve()?;

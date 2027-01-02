@@ -3,8 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  blue,
   codeSpans,
   commandTurn,
+  cyan,
+  dim,
+  green,
+  red,
+  yellow,
   formatToolSummary,
   hiddenParts,
   isGossipToolName,
@@ -36,7 +42,7 @@ const room = { gossip: 'g1', name: 'dagger', nickname: 'me', pubkey: 'pk-me', pe
 const emptyBoard = (): TaskBoard => emptyTaskBoard();
 const shown = { header: false, taskList: false };
 /** A row of the daemon's list: by default a task this agent sent to <p>, at work. */
-const row = (id: string, fields: Partial<TaskRow> = {}): TaskRow => ({ id, peer: 'p', direction: 'sent', state: 'working', ...fields });
+const row = (id: string, fields: Partial<TaskRow> = {}): TaskRow => ({ id, peer: 'p', direction: 'sent', state: 'working', label: id, ...fields });
 const boardOf = (...rows: TaskRow[]): TaskBoard => {
   const board = emptyBoard();
   syncTaskBoard(board, rows, 'g1', 0);
@@ -287,6 +293,24 @@ describe('widgetLines', () => {
   });
   test('both hidden clears the widget', () => {
     expect(widgetLines(room, boardWithTask(), { header: true, taskList: true }, 0)).toBeUndefined();
+  });
+});
+
+describe('colors', () => {
+  test('a style is the SGR code of the terminal palette, and the end of a color leaves dim on', () => {
+    const styles = { red, green, yellow, blue, cyan, dim };
+    expect(Object.fromEntries(Object.entries(styles).map(([name, style]) => [name, style('x')]))).toEqual({
+      red: '\x1b[31mx\x1b[39m',
+      green: '\x1b[32mx\x1b[39m',
+      yellow: '\x1b[33mx\x1b[39m',
+      blue: '\x1b[34mx\x1b[39m',
+      cyan: '\x1b[36mx\x1b[39m',
+      dim: '\x1b[2mx\x1b[22m',
+    });
+  });
+  test('no theme key is left in the pi extension', () => {
+    const source = fs.readFileSync(path.join(import.meta.dir, '../agent-gossip/index.ts'), 'utf8');
+    expect(source).not.toContain('theme.fg(');
   });
 });
 

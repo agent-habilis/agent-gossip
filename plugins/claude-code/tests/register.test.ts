@@ -122,10 +122,9 @@ test('renders AbovePrompt status band after refreshing active rooms', async ($, 
   const barJson = JSON.stringify(await bar.drawn());
   expect(barJson).toContain('#swift-cedar');
   expect(barJson).toContain('3 peers');
-  // Claude Code draws inline code in the `permission` theme color; the header
-  // names must match the room and nickname the model prints as inline code.
-  expect(barJson).toContain('{"color":"permission"},"children":["#swift-cedar"]');
-  expect(barJson).toContain('{"color":"permission"},"children":["<alice>"]');
+  // Room and nickname refs are the blue of the terminal's palette.
+  expect(barJson).toContain('{"color":"ansi256(4)"},"children":["#swift-cedar"]');
+  expect(barJson).toContain('{"color":"ansi256(4)"},"children":["<alice>"]');
   bar.unmount();
 });
 
@@ -182,7 +181,7 @@ test('the header shows the role of the session as it is', () => {
 
 test('a watch answer is read once for every harness: repeats, gaps, notices and the seq to ack', () => {
   const watched = (events: unknown[], tasks?: unknown[]) => JSON.stringify({ events, ...(tasks ? { tasks } : {}) });
-  const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working' };
+  const row = { id: 't-1', peer: 'bob', direction: 'sent', state: 'working', label: 'build it' };
   const answer = watched(
     [
       { event: 'gap', missed_before: 10 },
@@ -545,7 +544,7 @@ test('a task that opens and completes between two lists restarts the hide timer'
   const longAgo = 0;
   const now = longAgo + 10 * COMPLETED_TASKS_HIDE_MS;
   const board = emptyTaskBoard();
-  const old: TaskRow = { id: 'old', peer: 'bob', direction: 'sent', state: 'completed' };
+  const old: TaskRow = { id: 'old', peer: 'bob', direction: 'sent', state: 'completed', label: 'old one' };
   syncTaskBoard(board, [old], 'room-1', longAgo);
   expect(board.phase).toEqual({ kind: 'closed', at: longAgo });
 
@@ -802,6 +801,57 @@ test('with the header hidden, a blank row still sits above the task list', async
   expect(blank).toBeGreaterThan(-1);
   expect(blank).toBeLessThan(drawn.indexOf('tasks done'));
   expect(drawn).toContain('💬 0/1 tasks done');
+});
+
+test('every color of the band and the tool rows is one of the terminal palette, with no theme key', async ($, on) => {
+  const clock = mock.clock(on);
+  const task = (id: string, state: string, more: Record<string, unknown> = {}) => ({
+    id,
+    peer: 'lead',
+    direction: 'received',
+    state,
+    label: id,
+    ...more,
+  });
+  let longPolls = 0;
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }));
+  on('process.run', (_$, event) => {
+    if (event.argv[1] === 'session') {
+      return ran(
+        JSON.stringify({ sessions: [{ gossip: 'colorroom001', name: 'dawn-abyss', nickname: 'alice', pid: 82, role: 'worker' }] }),
+      );
+    }
+    if (event.argv[1] === 'poll') {
+      longPolls += 1;
+      if (longPolls > 1) return ran('', 1);
+      return ran(
+        JSON.stringify({
+          events: [],
+          tasks: [task('done', 'completed'), task('gone', 'canceled'), task('busy', 'working', { progress: 50 })],
+        }),
+      );
+    }
+    return ran('');
+  });
+  on('prompt.submit', () => ({ drop: 'recorded by the test' }));
+  answerSessionLifecycle(on);
+
+  await $.session.start({ cwd: '/tmp' } as never);
+  await clock.advance(5000);
+  const band = await mountBand($);
+  const drawn = [JSON.stringify(await band.drawn())];
+  band.unmount();
+  for (const isErrored of [false, true]) {
+    const row = await mountTool($, 'ToolResult', { tool: 'mcp__plugin_gossip_mcp__send_msg', output: 'ok', isErrored });
+    drawn.push(JSON.stringify(await row.drawn()));
+    row.unmount();
+  }
+  await $.session.end({ sessionId: 'colors' } as never);
+
+  const colors = drawn.join('').matchAll(/"(?:color|backgroundColor)":"([^"]*)"/g);
+  expect([...new Set([...colors].map((match) => match[1]))].sort()).toEqual(
+    [1, 2, 4, 6].map((index) => `ansi256(${index})`),
+  );
 });
 
 test('the task list lines up its columns and draws progress as dots with no number', () => {
@@ -1667,7 +1717,7 @@ test('a park is pushed once with a cue that no answer is owed, and the row reads
   expect(formatPushPrompt(room, waking).split('\n')).toEqual([
     '💬 task parked from <bob-ray> in #cairn-trace (task_id=t-1) [parked: nothing is owed — do not answer; send a leg only when you have work for it]: standing by',
   ]);
-  const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', waiting: 'initiator' }, 'room-1', 1);
+  const row = trackedTaskOf({ id: 't-1', peer: 'bob-ray', direction: 'sent', state: 'working', label: 'build it', waiting: 'initiator' }, 'room-1', 1);
   expect(row.badge).toBe('parked');
   expect(waveBand(row), 'a parked row waits, so it waves dim').toBe('dim');
 });

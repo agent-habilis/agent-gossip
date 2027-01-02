@@ -9,7 +9,7 @@ import { awaitDelivery, layout, type Ctx, type Scenario } from "./common.ts";
 // takes (8), reached early. Option A: the default cap 16, reached with more nodes.
 // Directed msgs to each peer past the cap (reach "gossip"), sent this many
 // times per step. The first cap run lost 1 such msg in 45 s (option B,
-// 6 nodes, path ip+multihop+relay), so the suite repeats the check.
+// 6 nodes, path udp+multihop+relay), so the suite repeats the check.
 const DIRECTED_REPEATS = 3;
 
 const PLANS = {

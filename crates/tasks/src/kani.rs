@@ -1,5 +1,5 @@
 use std::io::{BufRead as _, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::{error, fs};
 
@@ -9,8 +9,8 @@ use crate::util::{Invocation, output, repo_root};
 
 mod vacuous_cover;
 
-/// The one crate that holds proofs.
-const PROOF_CRATE: &str = "agent-gossip";
+/// The crates that hold proofs.
+const PROOF_CRATES: [&str; 2] = ["agent-gossip", "visage-tui"];
 
 /// The unstable features of Kani that a run uses: the attributes of a contract need the first, `stub_verified`
 /// needs the second, and `--cbmc-args` needs the third.
@@ -49,16 +49,19 @@ pub(crate) fn run(extra: &[String]) -> TaskOutcome {
     if !is_installed {
         return Err(format!("cargo kani is not installed; run: {INSTALL}").into());
     }
-    output::status("Proving", PROOF_CRATE);
+    output::status("Proving", &PROOF_CRATES.join(", "));
     let run = stream_kani(extra)?;
     if run.stdout.contains(NO_HARNESS_MATCHED) {
         return Err("the filter matched no harness: nothing was verified".into());
     }
     let mut findings = VacuousCover::in_output(&run.stdout, "cargo task kani");
     if !names_a_harness(extra) {
-        let sources = repo_root().join("crates").join(PROOF_CRATE).join("src");
+        let mut declared = 0;
+        for name in PROOF_CRATES {
+            declared += proofs_under(&sources_of(name))?;
+        }
         let verified = harness_total(&run.stdout).unwrap_or(0);
-        findings.extend(count_finding(proofs_under(&sources)?, verified));
+        findings.extend(count_finding(declared, verified));
     }
     for finding in &findings {
         output::error(&format!(
@@ -77,6 +80,10 @@ pub(crate) fn run(extra: &[String]) -> TaskOutcome {
         .into());
     }
     Ok(())
+}
+
+fn sources_of(name: &str) -> PathBuf {
+    repo_root().join("crates").join(name).join("src")
 }
 
 struct KaniRun {
@@ -119,7 +126,8 @@ fn kani_arguments(extra: &[String]) -> Vec<String> {
     let owned =
         |words: &[&str]| -> Vec<String> { words.iter().map(|&word| word.to_owned()).collect() };
     [
-        owned(&["kani", "-p", PROOF_CRATE]),
+        owned(&["kani"]),
+        PROOF_CRATES.map(|name| owned(&["-p", name])).concat(),
         owned(UNSTABLE),
         owned(parallel(extra)),
         extra.to_vec(),
@@ -194,10 +202,9 @@ fn count_finding(declared: usize, verified: usize) -> Option<VacuousCover> {
 #[cfg(test)]
 mod tests {
     use super::{
-        NO_HARNESS_MATCHED, PROOF_CRATE, count_finding, kani_arguments, names_a_harness, parallel,
-        proofs_in, proofs_under,
+        NO_HARNESS_MATCHED, PROOF_CRATES, count_finding, kani_arguments, names_a_harness, parallel,
+        proofs_in, proofs_under, sources_of,
     };
-    use crate::util::repo_root;
 
     fn flags(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
@@ -210,10 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_finds_the_proofs_of_the_app() {
-        let sources = repo_root().join("crates").join(PROOF_CRATE).join("src");
-        let found = proofs_under(&sources).expect("the sources of the app are in the repository");
-        assert!(found > 0, "a scan of the wrong folder would expect no run");
+    fn the_scan_finds_the_proofs_of_each_crate() {
+        for name in PROOF_CRATES {
+            let found = proofs_under(&sources_of(name)).expect("the crate is in the repository");
+            assert!(
+                found > 0,
+                "a scan of the wrong folder would expect no run: {name}"
+            );
+        }
     }
 
     #[test]
@@ -256,7 +267,7 @@ mod tests {
     fn a_run_with_no_flag_of_the_caller_has_the_defaults_in_their_order() {
         assert_eq!(
             kani_arguments(&[]).join(" "),
-            "kani -p agent-gossip -Z function-contracts -Z stubbing -Z unstable-options --jobs --output-format=terse \
+            "kani -p agent-gossip -p visage-tui -Z function-contracts -Z stubbing -Z unstable-options --jobs --output-format=terse \
              --cbmc-args --object-bits 12",
             "`--cbmc-args` takes every word after it"
         );

@@ -655,7 +655,7 @@ const RULES: Rule[] = [
     name: "feature",
     pattern: /^\s*#!?\[(cfg_attr\([^\]]*, *)?feature\(/,
     glob: "*.rs",
-    why: "No unstable features. The light-cycles example is the one exception. RUSTC_BOOTSTRAP makes a beta take a #![feature], so this rule stops a new one.",
+    why: "No unstable features. The exceptions are the light-cycles example, and `coroutines` in visage-tui and agent-gossip-dash. RUSTC_BOOTSTRAP makes a beta take a #![feature], so this rule stops a new one.",
   },
   {
     name: "catch_unwind",

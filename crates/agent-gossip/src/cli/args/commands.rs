@@ -4,6 +4,7 @@ use super::a2a_action::A2aAction;
 use super::ack_opts::AckOpts;
 use super::bell_check_opts::BellCheckOpts;
 use super::create_opts::CreateOpts;
+use super::dash_opts::DashOpts;
 use super::discover_opts::DiscoverOpts;
 use super::doctor_opts::DoctorOpts;
 use super::invite_opts::InviteOpts;
@@ -166,6 +167,14 @@ pub(crate) enum Commands {
     Meta {
         #[command(subcommand)]
         action: MetaAction,
+    },
+
+    /// Show the peers, their links and their tasks, full screen.
+    ///
+    /// The view shows live data of a gossip, which it joins as an observer that writes nothing.
+    Dash {
+        #[command(flatten)]
+        options: DashOpts,
     },
 
     /// Print the multihop routing topology from a running daemon's point of view.

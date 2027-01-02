@@ -1,1 +1,8 @@
 
+# Files that hold one part of the terminal UI and not one type: a rename after one of their types
+# would hide the rest.
+crates/agent-gossip-dash/src/panels.rs|1|The boxes below the topology and the footer: Kind, Room and Footer serve them.
+crates/agent-gossip-dash/src/widgets.rs|1|Small views that the boxes share; Pill is the title of one.
+crates/visage-tui/src/component.rs|1|The component model: Step, ComponentBox and Instance.
+crates/visage-tui/src/style.rs|1|The style of a cell: Color and Attrs.
+crates/visage-tui/src/terminal.rs|1|The loop that draws on a real terminal; Size is its argument.

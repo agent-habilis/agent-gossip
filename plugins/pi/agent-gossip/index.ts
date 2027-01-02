@@ -11,7 +11,11 @@ import {
   type GossipCommand,
   type Hidden,
   type Segment,
+  TERMINAL,
+  blue,
   commandTurn,
+  cyan,
+  dim,
   formatToolSummary,
   hiddenParts,
   isGossipToolName,
@@ -21,6 +25,7 @@ import {
   roomEtiquette,
   shortToolName,
   promptCommand,
+  red,
   widgetLines,
 } from './core';
 import {
@@ -176,8 +181,6 @@ export default function agentGossip(pi: ExtensionAPI) {
   function draw(current: Session): void {
     if (!current.ctx.hasUI) return;
     syncTick(current);
-    const theme = current.ctx.ui.theme;
-    // Room and nickname refs are blue, as in the Claude Code band: the theme's link color.
     const lines = widgetLines(
       current.room,
       current.board,
@@ -185,13 +188,7 @@ export default function agentGossip(pi: ExtensionAPI) {
       Date.now(),
       // OneLine draws each row after a 1-cell margin.
       Math.max(1, (process.stdout.columns || 80) - 1),
-      {
-        accent: (text) => theme.fg('mdLink', text),
-        dim: (text) => theme.fg('dim', text),
-        success: (text) => theme.fg('success', text),
-        warning: (text) => theme.fg('warning', text),
-        error: (text) => theme.fg('error', text),
-      },
+      TERMINAL,
       current.tick,
     );
     const drawn = lines ? lines.join('\n') : null;
@@ -363,36 +360,35 @@ export default function agentGossip(pi: ExtensionAPI) {
   // A pushed event is how the extension hands a message to the model. Collapsed, it takes two dim
   // rows, its first line cut at the edge and the hint a long tool result carries; expanded, it shows
   // the event as the model read it.
-  pi.registerMessageRenderer(MESSAGE_TYPE, (message, { expanded }, theme) => {
+  pi.registerMessageRenderer(MESSAGE_TYPE, (message, { expanded }) => {
     const box = new Container();
     const content = String(message.content);
     if (expanded) {
-      box.addChild(new Text(theme.fg('dim', content), 0, 0));
+      box.addChild(new Text(dim(content), 0, 0));
     } else {
       const summary = compactPushPrompt(content);
-      const expand = `${theme.fg('muted', '(')}${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}`;
-      box.addChild(new TruncatedText(theme.fg('dim', summary.first), 0, 0));
+      const expand = `${dim('(')}${keyHint('app.tools.expand', 'to expand')}${dim(')')}`;
+      box.addChild(new TruncatedText(dim(summary.first), 0, 0));
       const hidden = expandHint(summary, '');
-      box.addChild(new TruncatedText(hidden ? `${theme.fg('dim', hidden)}${expand}` : expand, 0, 0));
+      box.addChild(new TruncatedText(hidden ? `${dim(hidden)}${expand}` : expand, 0, 0));
     }
     return box;
   });
 
-  pi.registerMessageRenderer(COMMAND_TYPE, (message, { expanded }, theme) => {
+  pi.registerMessageRenderer(COMMAND_TYPE, (message, { expanded }) => {
     const typed = (message.details as { command?: unknown } | undefined)?.command;
     const box = new Container();
-    box.addChild(new Text(theme.fg('accent', `› ${typeof typed === 'string' ? typed : '/gossip'}`), 1, 0));
-    if (expanded) box.addChild(new Text(theme.fg('dim', String(message.content)), 3, 0));
+    box.addChild(new Text(blue(`› ${typeof typed === 'string' ? typed : '/gossip'}`), 1, 0));
+    if (expanded) box.addChild(new Text(dim(String(message.content)), 3, 0));
     return box;
   });
 
-  // Refs are blue like the Claude Code band, code a peer wrote has pi's inline-code color, and no
-  // backtick shows.
-  pi.registerEntryRenderer(NOTICE_TYPE, (entry, _options, theme) => {
+  // Refs are blue like the Claude Code band, code a peer wrote is cyan, and no backtick shows.
+  pi.registerEntryRenderer(NOTICE_TYPE, (entry) => {
     const segments = (entry.data as { segments?: Segment[] } | undefined)?.segments ?? [];
     const line = paintSegments(segments, {
-      ref: (text) => theme.fg('mdLink', text),
-      code: (text) => theme.fg('mdCode', text),
+      ref: blue,
+      code: cyan,
     });
     return new Text(line, 1, 0);
   });
@@ -410,15 +406,15 @@ export default function agentGossip(pi: ExtensionAPI) {
     if (!isGossipToolName(toolName)) return next();
     return {
       renderShell: 'self',
-      renderCall: (args, theme, context) => {
+      renderCall: (args, _theme, context) => {
         const box = new Container();
         if (!(context.state as RowState).settled) {
           const summary = formatToolSummary(shortToolName(toolName), args as Record<string, unknown>, null);
-          box.addChild(new Text(theme.fg('dim', `⋯ ${summary}`), context.outputPad, 0));
+          box.addChild(new Text(dim(`⋯ ${summary}`), context.outputPad, 0));
         }
         return box;
       },
-      renderResult: (result, { expanded, isPartial }, theme, context) => {
+      renderResult: (result, { expanded, isPartial }, _theme, context) => {
         const state = context.state as RowState;
         if (!isPartial && !state.settled) {
           state.settled = true;
@@ -428,10 +424,10 @@ export default function agentGossip(pi: ExtensionAPI) {
         const text = toolResultText(result);
         const box = new Container();
         const line = context.isError
-          ? theme.fg('error', `✗ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, null)}: ${text.split('\n')[0] ?? ''}`)
-          : theme.fg('dim', `✓ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, text)}`);
+          ? red(`✗ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, null)}: ${text.split('\n')[0] ?? ''}`)
+          : dim(`✓ ${formatToolSummary(shortToolName(toolName), context.args as Record<string, unknown>, text)}`);
         box.addChild(new Text(line, context.outputPad, 0));
-        if (expanded && text && !context.isError) box.addChild(new Text(theme.fg('dim', text), context.outputPad + 2, 0));
+        if (expanded && text && !context.isError) box.addChild(new Text(dim(text), context.outputPad + 2, 0));
         return box;
       },
     };

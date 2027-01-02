@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +14,7 @@ use tokio::time::Instant;
 
 use super::args::{BellCheckOpts, LeaveOpts, SessionOpts};
 use super::daemon_ownership::DaemonOwnership;
+use super::local_gossip::LocalGossip;
 use super::owned_daemon::OwnedDaemon;
 use super::target::Target;
 use super::{bell, leftovers, read_member, state_document};
@@ -62,7 +64,7 @@ fn target_of(lock: &Path) -> io::Result<Option<Target>> {
         Err(error) => return Err(error),
     };
     Ok(record.and_then(|record| match record.state() {
-        DaemonState::Live | DaemonState::Unknown => Some(target_from(lock, record)),
+        DaemonState::Live | DaemonState::Unknown => target_from(lock, record),
         DaemonState::Gone => None,
     }))
 }
@@ -70,8 +72,15 @@ fn target_of(lock: &Path) -> io::Result<Option<Target>> {
 /// The target of a record, with the fields that its state file adds. A daemon that is not ready has no
 /// state file yet, and its target keeps the fields of the record alone: nobody waits for the file. The
 /// file is read once, as a state file (see [`state_document::read`]): every daemon of the machine is read.
-fn target_from(lock: &Path, record: DaemonRecord) -> Target {
+fn target_from(lock: &Path, record: DaemonRecord) -> Option<Target> {
     let document = state_document::read(&record.state_file);
+    // The daemon of a screen is of no session: it is not listed, counted or left.
+    if document
+        .as_ref()
+        .is_some_and(|document| document["observer"] == true)
+    {
+        return None;
+    }
     let field = |key: &str| document.as_ref().and_then(|document| document.get(key));
     let text = |key: &str| {
         field(key)
@@ -86,7 +95,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
     let member = read_member::member_of(document.as_ref());
     let mesh = record.mesh.as_str().to_owned();
     let nickname = record.nickname.as_str().to_owned();
-    Target {
+    Some(Target {
         pubkey,
         member,
         name,
@@ -99,7 +108,7 @@ fn target_from(lock: &Path, record: DaemonRecord) -> Target {
         pid: record.pid,
         start: record.start.into(),
         path: record.state_file,
-    }
+    })
 }
 
 fn owned_by(target: &Target, session: ProcessRef) -> bool {
@@ -155,6 +164,19 @@ fn owned_among(live: Vec<Target>, session: ProcessRef) -> Vec<OwnedDaemon> {
             },
         })
         .collect()
+}
+
+/// The gossips that a daemon of this machine is in, each once.
+pub(super) fn local_gossips() -> io::Result<Vec<LocalGossip>> {
+    let mut gossips: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for target in discover(&runtime_base())? {
+        let name = gossips.entry(target.mesh).or_default();
+        *name = name.take().or(target.name);
+    }
+    let gossips = gossips.into_iter();
+    Ok(gossips
+        .map(|(mesh, name)| LocalGossip { mesh, name })
+        .collect())
 }
 
 /// Resolve a live session's mesh id from its nickname — for commands that need

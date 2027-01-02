@@ -1,2 +1,8 @@
 [alias]
 task = "run --package tasks --"
+
+# The components of the full-screen view are native generators (`yield`), an unstable feature, and
+# the toolchain is the beta that Kani pins. This opens unstable features for these crates only: the
+# beta still refuses them in every other crate. `cargo kani` sets its own value, for all crates.
+[env]
+RUSTC_BOOTSTRAP = "visage_tui,agent_gossip_dash"

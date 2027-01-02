@@ -22,8 +22,8 @@ pub(crate) struct PeerView {
     pub pubkey: Option<String>,
     /// Endpoint id in hex; the key of the link-state edges.
     pub endpoint: Option<String>,
-    /// The path label of `peers`: `ip`, `webrtc`, `relay`, `ip+relay`, `unknown`.
-    pub path: String,
+    /// The path label of `peers`, such as `udp` or `udp+relay`; `None` with no connection.
+    pub path: Option<String>,
     /// The lane of a directed send: `unicast`, `multihop`, `relay-only`, ...
     pub lane: Option<String>,
     pub quiet: bool,
@@ -119,12 +119,11 @@ impl TopologyDoc {
             peer.pinned = link["pinned"].as_bool();
             peer.extra = link["extra"].as_bool();
             peer.via = link["via"].as_str().map(str::to_owned);
-            // A pinned peer uses multihop paths only, and the roster reply can
-            // still read the path of an earlier direct connection.
-            if peer.pinned == Some(true)
-                && let Some(path) = link["path"].as_str()
-            {
-                path.clone_into(&mut peer.path);
+            // While the dial of a pinned peer runs no path is open, and the roster reply can
+            // still read the path of an earlier connection.
+            if peer.pinned == Some(true) {
+                let open = link["path"].as_str().unwrap_or("multihop");
+                peer.path = Some(open.to_owned());
             }
         }
         let named: Vec<Option<String>> =
@@ -200,7 +199,7 @@ fn peer_view(row: &Value, endpoint_of: &dyn Fn(&str, Option<&str>) -> Option<Str
     let text = |key: &str| row[key].as_str().map(str::to_owned);
     let flag = |key: &str| row[key].as_bool();
     let nickname = text("nickname").unwrap_or_default();
-    let path = text("path").unwrap_or_else(|| "unknown".to_owned());
+    let path = text("path");
     let pubkey = text("pubkey");
     PeerView {
         endpoint: endpoint_of(&nickname, pubkey.as_deref()),
@@ -251,8 +250,8 @@ pub(crate) fn warnings(doc: &TopologyDoc) -> Vec<String> {
         ));
     }
     for peer in &doc.peers {
-        if !peer.quiet && peer.path == "unknown" {
-            lines.push(format!("warning: {} has no known path", peer.nickname));
+        if !peer.quiet && peer.path.is_none() {
+            lines.push(format!("warning: {} has no connection", peer.nickname));
         }
     }
     let mut unknown: BTreeSet<&str> = BTreeSet::new();
@@ -341,12 +340,14 @@ pub(crate) fn render(doc: &TopologyDoc) -> String {
 fn edge_label(peer: &PeerView) -> String {
     use std::fmt::Write as _;
 
-    let mut label = peer.path.clone();
+    let mut label = peer.path.clone().unwrap_or_else(|| "–".to_owned());
     if let Some(via) = &peer.via {
         let _ = write!(label, " via {via}");
     }
     let lane = peer.lane.as_deref();
-    if let Some(lane) = lane.filter(|lane| *lane != "unicast" && *lane != peer.path) {
+    if let Some(lane) =
+        lane.filter(|lane| *lane != "unicast" && Some(*lane) != peer.path.as_deref())
+    {
         let _ = write!(label, " · {lane}");
     }
     label
@@ -423,8 +424,8 @@ mod tests {
     fn responses(with_edges: bool) -> (serde_json::Value, serde_json::Value) {
         let peers = json!({"ok": true, "peers": [
             {"nickname": "zed", "path": "webrtc", "quiet": false, "transport": "multihop"},
-            {"nickname": "amy", "path": "ip", "quiet": false, "transport": "unicast"},
-            {"nickname": "old", "path": "unknown", "quiet": true, "transport": "unreachable"},
+            {"nickname": "amy", "path": "udp", "quiet": false, "transport": "unicast"},
+            {"nickname": "old", "path": null, "quiet": true, "transport": "unreachable"},
         ]});
         let edges = if with_edges {
             json!([
@@ -459,16 +460,16 @@ mod tests {
 ┌──────────┐
 │ me (you) │
 └──────────┘
-  │                           ┌─────┐
-  ├─ ip ────────────────────▶ │ amy │
-  │                           └─────┘
-  │                           ┌─────┐
-  ├─ webrtc · multihop ─────▶ │ zed │
-  │                           └─────┘
-                              ┌───────┐
-  └─ unknown · unreachable ─▶ │ old   │
-                              │ quiet │
-                              └───────┘
+  │                       ┌─────┐
+  ├─ udp ───────────────▶ │ amy │
+  │                       └─────┘
+  │                       ┌─────┐
+  ├─ webrtc · multihop ─▶ │ zed │
+  │                       └─────┘
+                          ┌───────┐
+  └─ – · unreachable ───▶ │ old   │
+                          │ quiet │
+                          └───────┘
 
 links between other peers
   amy ──3─▶ zed
@@ -483,7 +484,7 @@ links between other peers
     #[test]
     fn an_endpoint_joins_the_row_of_its_key_and_not_of_its_nickname() {
         let row = |pubkey: &str| {
-            json!({"pubkey": pubkey, "nickname": "twin", "path": "ip",
+            json!({"pubkey": pubkey, "nickname": "twin", "path": "udp",
                    "quiet": false, "transport": "unicast"})
         };
         let peers = json!({"ok": true, "peers": [row("k1"), row("k2")]});
@@ -510,7 +511,7 @@ links between other peers
     #[test]
     fn two_endpoints_of_one_name_are_two_links_with_distinct_labels() {
         let row = |pubkey: &str, nickname: &str| {
-            json!({"pubkey": pubkey, "nickname": nickname, "path": "ip",
+            json!({"pubkey": pubkey, "nickname": nickname, "path": "udp",
                    "quiet": false, "transport": "unicast"})
         };
         let peers = json!({"ok": true, "peers": [
@@ -575,16 +576,41 @@ links between other peers
     #[test]
     fn warns_about_unknown_endpoints_and_missing_paths() {
         let (mut peers, topology) = responses(true);
-        peers["peers"][0]["path"] = json!("unknown");
+        peers["peers"][0]["path"] = json!(null);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 
         assert_eq!(
             warnings(&doc),
             [
-                "warning: zed has no known path",
+                "warning: zed has no connection",
                 "warning: link endpoint ffffffff is not in the roster",
             ],
             "the warnings, in order"
+        );
+    }
+
+    #[test]
+    fn a_pinned_peer_whose_dial_runs_is_reached_through_others_not_disconnected() {
+        let (mut peers, mut topology) = responses(false);
+        peers["peers"][0]["path"] = json!(null);
+        topology["links"] = json!([
+            {"endpoint": TWO, "nickname": "zed", "path": null, "via": null,
+             "neighbor": false, "pinned": true, "extra": false},
+        ]);
+        let doc = TopologyDoc::assemble("me", &peers, &topology);
+
+        let said = warnings(&doc);
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains("zed has no connection")),
+            "the mesh carries to it through others: {said:?}"
+        );
+        let zed = doc.peers.iter().find(|peer| peer.nickname == "zed");
+        assert_eq!(
+            zed.and_then(|peer| peer.path.as_deref()),
+            Some("multihop"),
+            "a pinned peer has no other way"
         );
     }
 
@@ -598,7 +624,7 @@ links between other peers
             "used": 8, "max_connections": 8, "connected_peers": 11, "connected_cap": 16
         });
         topology["links"] = json!([
-            {"endpoint": ONE, "nickname": "amy", "path": "ip", "via": null,
+            {"endpoint": ONE, "nickname": "amy", "path": "udp", "via": null,
              "neighbor": true, "pinned": false, "extra": false},
             {"endpoint": TWO, "nickname": "zed", "path": "multihop", "via": ONE,
              "neighbor": false, "pinned": true, "extra": true},
@@ -657,7 +683,7 @@ links between other peers
         let (peers, mut topology) = responses(false);
         topology["topology"]["edges"] = json!([{"from": ME, "to": "eeeeeeeeeeee", "metric": 1}]);
         topology["links"] = json!([
-            {"endpoint": "eeeeeeeeeeee", "nickname": "ghost", "path": "ip", "neighbor": true},
+            {"endpoint": "eeeeeeeeeeee", "nickname": "ghost", "path": "udp", "neighbor": true},
         ]);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 
@@ -673,8 +699,8 @@ links between other peers
     fn warns_about_a_link_with_no_roster_row() {
         let (peers, mut topology) = responses(false);
         topology["links"] = json!([
-            {"endpoint": ONE, "nickname": "amy", "path": "ip", "neighbor": true},
-            {"endpoint": "eeeeeeeeeeee", "path": "ip", "neighbor": true},
+            {"endpoint": ONE, "nickname": "amy", "path": "udp", "neighbor": true},
+            {"endpoint": "eeeeeeeeeeee", "path": "udp", "neighbor": true},
         ]);
         let doc = TopologyDoc::assemble("me", &peers, &topology);
 

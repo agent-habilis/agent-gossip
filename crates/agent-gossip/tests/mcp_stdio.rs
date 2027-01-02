@@ -2714,6 +2714,55 @@ fn gossip_topology_draws_the_mesh() {
         drawn["warnings"].is_array(),
         "the warnings come apart from the drawing, as the CLI prints them on stderr: {drawn}"
     );
+    let gossip = created["gossip"].as_str().expect("the id of the gossip");
+    let command = drawn["live_command"]
+        .as_str()
+        .expect("an agent with no drawing to show still has it");
+    assert_opens_the_view(command, gossip);
+}
+
+/// `command` runs a binary by its path, and ends at the view on `gossip`: no other word follows.
+fn assert_opens_the_view(command: &str, gossip: &str) {
+    let script = format!("set -- {command}; printf '%s\\n' \"$@\"");
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .expect("sh is on every unix host");
+    let words = String::from_utf8_lossy(&output.stdout);
+    let words: Vec<&str> = words.lines().collect();
+    let program = std::path::Path::new(words[0]);
+    assert!(
+        program.is_absolute() && program.is_file(),
+        "another binary of the PATH may have no such view: {command}"
+    );
+    assert_eq!(
+        words[words.len() - 2..],
+        ["dash", gossip],
+        "it has nothing beside the id: {command}"
+    );
+}
+
+#[test]
+fn the_live_command_of_a_password_gossip_holds_no_password() {
+    let mut client = McpClient::spawn();
+    let created = tool_result_json(&client.tool_call(
+        10,
+        "create_gossip",
+        &serde_json::json!({ "name": "drawn-shut", "password": "hunter2" }),
+    ))
+    .expect("the launcher takes the password of the call");
+    let drawn = tool_result_json(&client.tool_call(11, "gossip_topology", &serde_json::json!({})))
+        .unwrap_or_else(|| panic!("gossip_topology answers with JSON for {created}"));
+    let command = drawn["live_command"]
+        .as_str()
+        .expect("a client with no shell of its own reads it here");
+    let gossip = created["gossip"].as_str().expect("the id of the gossip");
+    assert_opens_the_view(command, gossip);
+    assert!(
+        !command.contains("hunter2"),
+        "the view asks for the password itself: {command}"
+    );
 }
 
 /// 2 joins of 1 room that arrive at the same time must start 1 daemon: a second

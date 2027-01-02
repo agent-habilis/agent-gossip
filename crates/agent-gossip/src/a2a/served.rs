@@ -9,6 +9,9 @@ use crate::a2a::a2a_app::A2aApp;
 /// The internal method `peers` uses to ask a peer whether it has a reader.
 pub(crate) const READER_GET: &str = "mesh/reader.get";
 
+/// The internal method that the screen of a gossip uses to ask a peer what it is at.
+pub(crate) const TELEMETRY_GET: &str = "mesh/telemetry.get";
+
 /// What a classified gossip request resolves to.
 ///
 /// The localhost JSON-RPC binding (`--a2a-serve`) is bearer-authenticated and
@@ -36,6 +39,9 @@ pub(crate) enum Served {
     /// A `mesh/reader.get` ask: answered from memory and the bell lock, with
     /// no event and no ring entry.
     ReaderGet,
+    /// A `mesh/telemetry.get` ask: what this node itself is at, with no event, no ring entry and
+    /// no record.
+    TelemetryGet,
     /// Not permitted over gossip (unknown method, or one that would author on
     /// the caller's behalf).
     Reject(RpcError),
@@ -66,6 +72,15 @@ pub(crate) fn classify(
             Served::Reject(RpcError::task_not_found(&wanted))
         }
     });
+    // Refused before the message is read, so that no record of a task is made.
+    if app.role().is_observer()
+        && matches!(
+            method,
+            "SendMessage" | "SendStreamingMessage" | "CancelTask"
+        )
+    {
+        return Served::Reject(RpcError::observer_refuses(method));
+    }
     match method {
         // `SubscribeToTask` returns the same snapshot as `GetTask`; the worker's
         // status/artifact frames already flood + heal to the task's parties (the
@@ -135,6 +150,9 @@ pub(crate) fn classify(
             }
         }
         READER_GET => Served::ReaderGet,
+        // The one answer about tasks that goes to a member with no part in them. It names a task
+        // by a one-way digest only, so it gives no handle to a task.
+        TELEMETRY_GET => Served::TelemetryGet,
         // Authoring global state on the caller's behalf, or anything else.
         "mesh/state.merge" | "mesh/meta.merge" => Served::Reject(RpcError::not_permitted(method)),
         other => Served::Reject(RpcError::method_not_found(other)),
@@ -144,6 +162,7 @@ pub(crate) fn classify(
 #[cfg(test)]
 mod tests {
     use habilis_network::protocol::{AuthorKey, Nickname};
+    use habilis_network::runtime::MemberRole;
     use serde_json::json;
 
     use super::{Served, classify};
@@ -177,7 +196,7 @@ mod tests {
             &task_record::LegInfo {
                 task_id: &crate::a2a::TaskId::from(task_id),
                 peer_key: &key(peer),
-                peer: Some(&Nickname::from(peer)),
+                opening: Some((&Nickname::from(peer), "a task")),
                 kind: Offer,
                 mine: false,
                 news: true,
@@ -353,7 +372,8 @@ mod tests {
                 Served::Op(_)
                 | Served::Ingest(_)
                 | Served::ShardRepair { .. }
-                | Served::ReaderGet => {
+                | Served::ReaderGet
+                | Served::TelemetryGet => {
                     panic!("expected a rejection")
                 }
             };
@@ -483,6 +503,30 @@ mod tests {
             peer,
             Some(twin),
             "the list of the twin is scoped to the twin key, so it holds no task of alice"
+        );
+    }
+
+    #[test]
+    fn an_observer_takes_no_task_and_keeps_no_record() {
+        let mut observer = state();
+        observer.set_role(MemberRole::Observer);
+        let offer = json!({"message": {
+            "messageId": "550e8400-e29b-41d4-a716-446655440001",
+            "role": "ROLE_USER",
+            "parts": [{"text": "review src/net"}],
+        }});
+        for method in ["SendMessage", "SendStreamingMessage", "CancelTask"] {
+            assert!(
+                is_reject(&classify(method, &offer, &key("alice"), &observer)),
+                "{method} would make an observer a worker"
+            );
+        }
+        assert!(
+            matches!(
+                classify("mesh/meta.get", &json!({}), &key("alice"), &observer),
+                Served::Op(_)
+            ),
+            "a read asks no work of it"
         );
     }
 }

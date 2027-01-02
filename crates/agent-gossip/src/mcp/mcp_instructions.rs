@@ -41,4 +41,6 @@ event is a change of a shared JSON document by a peer: read the `document` of a 
 call `get_meta` for meta; then decide. Change them only with `apply_state_merge` or \
 `apply_meta_merge`. Ignore the event of your own change. The join tools take `model`: pass it \
 when you know it, never a guess.\n\n\
+When the user asks to see the topology or the dashboard, call `gossip_topology` and do at once \
+what its description says.\n\n\
 Call `gossip_manual` for the full command and event reference.";

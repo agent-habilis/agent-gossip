@@ -9,6 +9,7 @@ use habilis_network::protocol::messages::Authored;
 use habilis_network::protocol::{
     AuthorKey, Channel, MeshId, MeshName, MessageBody, MessageId, Nickname,
 };
+use habilis_network::runtime::SendError;
 use habilis_network::runtime::ipc::{Addressed, json_ack, json_error};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -26,7 +27,7 @@ use crate::a2a::reader_asks::{ReaderAskParams, ask_readers, respond_with_paths, 
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::state_refusal_reply::StateRefusalReply;
 use crate::a2a::surfaced_event::{PollOrRegisterParams, PollResponder};
-use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt};
+use crate::a2a::{TaskId, WorkerLeg, broadcast_params, card, receipt, telemetry_asks};
 use crate::emission;
 
 /// Command sent from CLI to the running server over IPC. App-side because its
@@ -108,6 +109,9 @@ pub(crate) enum IpcCommand {
     /// task sender's target picker and nickname validation.
     #[serde(rename = "peers")]
     Peers { mesh: MeshId },
+    /// Ask the peers of these keys, in hex, what each is at, for the screen of a gossip.
+    #[serde(rename = "telemetry")]
+    Telemetry { mesh: MeshId, keys: Vec<AuthorKey> },
     /// Apply an RFC 7386 JSON Merge Patch to the mesh's shared state. `merge` is
     /// a JSON object merged into the document (a scalar, an array or `null` at
     /// the top level is refused; an object deep-merges, `null` deletes a key,
@@ -181,6 +185,7 @@ impl Addressed for IpcCommand {
             | IpcCommand::A2aStatus { mesh, .. }
             | IpcCommand::A2aArtifact { mesh, .. }
             | IpcCommand::Peers { mesh }
+            | IpcCommand::Telemetry { mesh, .. }
             | IpcCommand::StateMerge { mesh, .. }
             | IpcCommand::StateGet { mesh }
             | IpcCommand::MetaMerge { mesh, .. }
@@ -192,6 +197,43 @@ impl Addressed for IpcCommand {
         }
     }
 }
+
+impl IpcCommand {
+    /// Why an observer refuses this command, which would speak, work or change something in the
+    /// gossip. Each command is named, so that a new one does not pass by default.
+    fn observer_refusal(&self) -> Option<String> {
+        match self {
+            // The writes that the engine refuses too. They stop here, before the app logs one.
+            IpcCommand::Broadcast { .. }
+            | IpcCommand::StateMerge { .. }
+            | IpcCommand::MetaMerge { .. } => Some(SendError::Observer.to_string()),
+            IpcCommand::Msg { .. }
+            | IpcCommand::Ack { .. }
+            | IpcCommand::A2aStatus { .. }
+            | IpcCommand::A2aArtifact { .. }
+            | IpcCommand::Invite { .. } => Some(ONLY_OBSERVES.to_owned()),
+            IpcCommand::A2aCall { method, file, .. } => {
+                let reads = file.is_none() && OBSERVER_CALLS.contains(&method.as_str());
+                (!reads).then(|| ONLY_OBSERVES.to_owned())
+            }
+            IpcCommand::Poll { .. }
+            | IpcCommand::WithdrawPull { .. }
+            | IpcCommand::TaskList { .. }
+            | IpcCommand::Ping { .. }
+            | IpcCommand::Peers { .. }
+            | IpcCommand::Telemetry { .. }
+            | IpcCommand::StateGet { .. }
+            | IpcCommand::MetaGet { .. }
+            | IpcCommand::Topology { .. }
+            | IpcCommand::Info => None,
+        }
+    }
+}
+
+const ONLY_OBSERVES: &str = "this daemon only observes: it sends and changes nothing";
+
+/// The A2A methods that an observer may call: each only reads.
+const OBSERVER_CALLS: [&str; 4] = ["GetTask", "ListTasks", "mesh/state.get", "mesh/meta.get"];
 
 /// What one IPC command is served against. Built once per command so each
 /// handler takes `self` plus its own payload.
@@ -468,6 +510,19 @@ impl IpcRequest<'_> {
         true
     }
 
+    async fn telemetry(self, keys: Vec<AuthorKey>) -> bool {
+        let Self {
+            resp_tx,
+            state,
+            app,
+            context,
+            ..
+        } = self;
+        let asks = telemetry_asks::ask_telemetry(keys, state, app, context).await;
+        asks.answer(resp_tx);
+        false
+    }
+
     async fn peers(self) -> bool {
         let Self {
             resp_tx,
@@ -657,6 +712,12 @@ pub(crate) async fn handle_ipc_command(
         let _ = resp_tx.send(json_error("command gossip id does not match this daemon"));
         return false;
     }
+    if app.role().is_observer()
+        && let Some(refusal) = command.observer_refusal()
+    {
+        let _ = resp_tx.send(json_error(&refusal));
+        return false;
+    }
     let request = IpcRequest {
         resp_tx,
         name: request.name,
@@ -704,6 +765,7 @@ pub(crate) async fn handle_ipc_command(
             request.task_artifact(task_id, text, file).await
         }
         IpcCommand::Peers { mesh: _ } => request.peers().await,
+        IpcCommand::Telemetry { mesh: _, keys } => request.telemetry(keys).await,
         IpcCommand::StateMerge { mesh: _, merge } => request.merge(Channel::State, merge).await,
         IpcCommand::StateGet { mesh: _ } => request.state_get(),
         IpcCommand::MetaMerge { mesh: _, merge } => request.merge(Channel::Meta, merge).await,
@@ -1268,5 +1330,54 @@ mod tests {
         };
         let json = serde_json::to_string(&command).expect("a test value serializes to JSON");
         assert!(json.contains("\"long\":true"), "wire: {json}");
+    }
+
+    fn command(mut fields: serde_json::Value) -> IpcCommand {
+        fields["mesh"] = MeshId::from("observer-test").to_string().into();
+        serde_json::from_value(fields).expect("the fields are those of the command")
+    }
+
+    #[test]
+    fn an_observer_refuses_each_command_that_speaks() {
+        let task = "550e8400-e29b-41d4-a716-446655440000";
+        let call = |method: &str| serde_json::json!({"command": "a2a_call", "to": "alice", "method": method, "timeout_secs": 1});
+        for fields in [
+            serde_json::json!({"command": "broadcast", "body": "hi"}),
+            serde_json::json!({"command": "msg", "to": "alice", "body": "hi"}),
+            serde_json::json!({"command": "ack", "through": 1}),
+            serde_json::json!({"command": "a2a_status", "task_id": task, "leg": {"state": "working", "progress": 1, "note": "on it"}}),
+            serde_json::json!({"command": "a2a_artifact", "task_id": task, "text": "done"}),
+            serde_json::json!({"command": "state_merge", "merge": {}}),
+            serde_json::json!({"command": "meta_merge", "merge": {}}),
+            serde_json::json!({"command": "invite", "ttl": 1}),
+            call("SendMessage"),
+            call("CancelTask"),
+            call("mesh/state.merge"),
+        ] {
+            assert!(
+                command(fields.clone()).observer_refusal().is_some(),
+                "{fields} would act in the gossip"
+            );
+        }
+        for fields in [
+            serde_json::json!({"command": "poll"}),
+            serde_json::json!({"command": "withdraw_pull", "id": 1}),
+            serde_json::json!({"command": "task_list"}),
+            serde_json::json!({"command": "ping"}),
+            serde_json::json!({"command": "peers"}),
+            serde_json::json!({"command": "state_get"}),
+            serde_json::json!({"command": "meta_get"}),
+            serde_json::json!({"command": "topology"}),
+            serde_json::json!({"command": "info"}),
+            call("GetTask"),
+            call("ListTasks"),
+            call("mesh/state.get"),
+            call("mesh/meta.get"),
+        ] {
+            assert!(
+                command(fields.clone()).observer_refusal().is_none(),
+                "{fields} only reads"
+            );
+        }
     }
 }

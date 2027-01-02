@@ -29,6 +29,8 @@ allowed-duplicate-crates = [
     "getrandom", "r-efi", "rand", "rand_core",
     # `n0-dns-resolver` uses `lru` 0.18, `iroh-relay` 0.19.
     "lru",
+    # `crossterm` 0.29 uses `signal-hook` 0.3, and the engine uses 0.4.
+    "signal-hook",
     # `dimpl` uses `nom` 8.
     "nom",
     # Two generations of the platform bindings under the network and TLS stack.

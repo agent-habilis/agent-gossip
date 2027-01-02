@@ -52,6 +52,7 @@ vergen-gitcl = { version = "9", features = ["build"] }
 
 [dependencies]
 habilis-network = { workspace = true, features = ["blob"] }
+agent-gossip-dash = { path = "../agent-gossip-dash" }
 tokio.workspace = true
 futures-util.workspace = true
 clap = { version = "4", features = ["derive"] }
@@ -80,6 +81,8 @@ serde_json.workspace = true
 anstyle.workspace = true
 anstream.workspace = true
 rand.workspace = true
+sha2.workspace = true
+chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars", "elicitation"] }
@@ -112,10 +115,11 @@ habilis-network = { workspace = true, features = ["blob", "test-fixtures"] }
 # because this back-edge is a dev-dependency.
 agent-gossip-test-fixtures = { path = "../agent-gossip-test-fixtures" }
 arbitrary.workspace = true
+# A screen needs a terminal, so its tests make one.
+rustix = { version = "1", default-features = false, features = ["pty"] }
 habilis-network-property.workspace = true
 habilis-network-protocol = { workspace = true, features = ["test-fixtures"] }
 insta.workspace = true
-sha2.workspace = true
 # The in-process harness (`agent_gossip_test_fixtures::InProcNode`) drives
 # `api::MeshSession` async, so the test crates need a runtime + the
 # `#[tokio::test]` macro. Same major as the lib dep — no new dup version. `test-util` is for

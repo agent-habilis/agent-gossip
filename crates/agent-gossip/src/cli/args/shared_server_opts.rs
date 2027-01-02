@@ -6,6 +6,8 @@
 //! but not the daemon flags (`discover`) can take just those.
 
 use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use habilis_network::runtime::MemberRole;
 use habilis_network::util::tuning as defaults;
 
 use super::tuning_opts::TuningOpts;
@@ -78,8 +80,28 @@ pub(crate) struct SharedServerOpts {
     #[arg(long, hide = true, default_value_t = false)]
     pub password_stdin: bool,
 
+    /// `observer` is a member that carries the mesh and reads it, and writes nothing in it.
+    #[arg(
+        long,
+        hide = true,
+        default_value = "member",
+        value_parser = PossibleValuesParser::new(["member", "observer"]).map(|name| role_of(&name)),
+        requires = "session_pid",
+        conflicts_with = "a2a_serve"
+    )]
+    pub role: MemberRole,
+
     #[command(flatten)]
     pub tuning: TuningOpts,
+}
+
+/// The role of a name that the parser let through.
+fn role_of(name: &str) -> MemberRole {
+    if name == "observer" {
+        MemberRole::Observer
+    } else {
+        MemberRole::Member
+    }
 }
 
 #[cfg(test)]

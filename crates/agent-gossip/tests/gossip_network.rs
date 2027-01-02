@@ -1809,6 +1809,7 @@ fn test_topology_reports_the_cap_and_the_links() {
         "joiner socket never appeared\nlog tail:\n{}",
         joiner.log_tail(15),
     );
+    // A link is listed before the nickname of its peer is known.
     let mut reply = topology_reply(&mesh, &creator.nickname, "creator");
     for _ in 0..40 {
         if has_link_to(&reply, &joiner.nickname) {
@@ -1920,8 +1921,8 @@ fn reachable_endpoints(reply: &serde_json::Value) -> HashSet<String> {
 
 /// The headline of the multihop transport: at `--max-connections 8`, the lowest cap the engine
 /// accepts, a node of ten cannot hold a direct connection to each of the nine others, and every
-/// directed message still arrives. A peer past the cap is pinned: the `topology` reply names its
-/// first hop.
+/// directed message still arrives. A peer past the cap is pinned: the `topology` reply names the
+/// first hop to it, or, once that peer dialed this node, the direct path of that connection.
 #[test]
 fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_peers() {
     const CAP8: [(&str, &str); 1] = [("--max-connections", "8")];
@@ -1986,19 +1987,18 @@ fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_pee
         }
     }
 
-    let pinned_with_hop = || {
-        let mut count = 0;
-        for node in &all {
-            let reply = topology_reply(&mesh, &node.nickname, &node.nickname);
-            let links = reply["links"].as_array().cloned().unwrap_or_default();
-            let pins = links
-                .iter()
-                .any(|link| link["pinned"] == true && link["via"].is_string());
-            count += usize::from(pins);
-        }
-        count
+    let pins_that_read_wrong = || {
+        let links = all
+            .iter()
+            .flat_map(|node| pinned_links(&mesh, &node.nickname));
+        let wrong = links.filter(|link| !names_a_first_hop(link) && !is_dialed_back(link));
+        wrong.count()
     };
-    let pinned_seen = wait_until(pinned_with_hop, 1, MSG_TIMEOUT);
+    let settled = wait_until(|| usize::from(pins_that_read_wrong() == 0), 1, MSG_TIMEOUT);
+    let pins = all
+        .iter()
+        .flat_map(|node| pinned_links(&mesh, &node.nickname));
+    let pins = pins.count();
     let state_of_each_node: Vec<String> = all
         .iter()
         .map(|node| {
@@ -2009,11 +2009,31 @@ fn test_directed_messages_cross_a_cap_of_eight_and_the_topology_pins_the_far_pee
             )
         })
         .collect();
-    assert!(
-        pinned_seen >= 1,
-        "no node reports a pinned link with a first hop at a cap of 8\n{}",
-        state_of_each_node.join("\n")
+    let state = state_of_each_node.join("\n");
+    assert!(pins >= 1, "no node pins a peer at a cap of 8\n{state}");
+    assert_eq!(
+        settled, 1,
+        "a pinned link has a first hop or a direct path\n{state}"
     );
+}
+
+fn pinned_links(mesh: &str, nickname: &str) -> Vec<serde_json::Value> {
+    let reply = topology_reply(mesh, nickname, nickname);
+    let links = reply["links"].as_array().cloned().unwrap_or_default();
+    links
+        .into_iter()
+        .filter(|link| link["pinned"] == true)
+        .collect()
+}
+
+fn names_a_first_hop(link: &serde_json::Value) -> bool {
+    link["path"] == "multihop" && link["via"].is_string() && link["via"] != link["endpoint"]
+}
+
+/// The pinned peer opened a connection to this node, so the frames go over that.
+fn is_dialed_back(link: &serde_json::Value) -> bool {
+    let mut paths = link["paths"].as_array().into_iter().flatten();
+    link["extra"] == true && paths.any(|path| path != "multihop")
 }
 
 /// Create a mesh with `create_args`, join it, and assert which sessions hold a

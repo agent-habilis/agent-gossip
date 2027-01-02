@@ -130,7 +130,7 @@ pub(crate) struct TaskRecord {
     /// Whether the cap cut `status_text`.
     pub status_truncated: bool,
     /// The initiator's one-line name for the task, as the brief carried it.
-    pub label: Option<String>,
+    pub label: String,
     /// The brief or follow-up the worker has not answered yet, so a reminder can repeat it.
     /// Cleared by any leg the worker sends.
     pub unanswered: Option<Unanswered>,
@@ -165,9 +165,9 @@ impl TaskRecord {
     /// A record of a task that has just begun, in `phase`, with every clock at `now`.
     pub(crate) fn open(
         (peer_key, peer): (AuthorKey, Nickname),
-        role: TaskRole,
-        phase: TaskPhase,
+        (role, phase): (TaskRole, TaskPhase),
         now: Instant,
+        label: String,
     ) -> Self {
         Self {
             peer_key,
@@ -186,7 +186,7 @@ impl TaskRecord {
             shown_seq: 0,
             status_text: None,
             status_truncated: false,
-            label: None,
+            label,
             unanswered: None,
             last_notice: None,
             overdue_alarms: 0,
@@ -333,8 +333,9 @@ pub(crate) struct LegInfo<'source> {
     pub task_id: &'source TaskId,
     /// The other party's key (inbound: the author; outbound: the `to`).
     pub peer_key: &'source AuthorKey,
-    /// The other party's name. Only an `Offer` reads it, to open the record.
-    pub peer: Option<&'source Nickname>,
+    /// The other party's name and the label of the brief. Only an `Offer` reads them, to open the
+    /// record.
+    pub opening: Option<(&'source Nickname, &'source str)>,
     pub kind: LegKind,
     /// `true` if we sent this leg (outbound echo), `false` if it arrived.
     pub mine: bool,
@@ -404,7 +405,10 @@ pub(crate) enum LegSource<'caller> {
     Frame(&'caller Authored),
     /// A message of the RPC path, by its `mesh:seq`: a brief when it opens the task, else a
     /// follow-up.
-    Message { seq: u64, opens_task: bool },
+    Message {
+        seq: u64,
+        opens: Option<&'caller str>,
+    },
 }
 
 /// What a beat of the peer asks of this node, for the layer that sends.
@@ -580,12 +584,14 @@ pub(crate) fn apply_leg(
         mine,
         now,
     } = leg;
-    let facts = match source {
+    let (facts, opening) = match source {
         LegSource::Frame(frame) => match facts_of_frame(frame, mine, now) {
-            Some(facts) => facts,
+            Some(facts) => (facts, None),
             None => return Applied::NONE,
         },
-        LegSource::Message { seq, opens_task } => facts_of_message(seq, opens_task),
+        LegSource::Message { seq, opens } => {
+            (facts_of_message(seq, opens.is_some()), peer.zip(opens))
+        }
     };
     // A reaped task is over: a leg of it, an opening included, must not mint a record again.
     // Any non-terminal leg of the peer on it (a beat or an active check-in) still shows that the
@@ -637,7 +643,7 @@ pub(crate) fn apply_leg(
         &LegInfo {
             task_id,
             peer_key,
-            peer,
+            opening,
             kind: facts.kind,
             mine,
             news: fresh && is_news,
@@ -1467,7 +1473,7 @@ pub(crate) fn record_own_cancel(
         &LegInfo {
             task_id,
             peer_key: &peer_key,
-            peer: None,
+            opening: None,
             kind: LegKind::Status(TaskState::Canceled),
             mine: true,
             news: true,
@@ -1501,7 +1507,7 @@ pub(crate) fn note_follow_up_sent(
         &LegInfo {
             task_id,
             peer_key,
-            peer: None,
+            opening: None,
             kind: LegKind::Text,
             mine: true,
             news: true,
@@ -1555,23 +1561,6 @@ pub(crate) fn give_back_seq(tasks: &mut HashMap<TaskId, TaskRecord>, task_id: &T
     }
 }
 
-/// Give the initiator-side record the task label its worker echoed in `GetTask`,
-/// unless it already holds one. A snapshot from another peer changes nothing.
-pub(crate) fn set_label(
-    tasks: &mut HashMap<TaskId, TaskRecord>,
-    task_id: &TaskId,
-    peer_key: &AuthorKey,
-    label: Option<String>,
-) {
-    if let Some(rec) = tasks.get_mut(task_id)
-        && rec.role == TaskRole::Initiator
-        && rec.peer_key == *peer_key
-        && rec.label.is_none()
-    {
-        rec.label = label;
-    }
-}
-
 /// Apply one task leg to the registry, advancing the coarse machine.
 /// Monotonic + idempotent + terminal-frozen.
 pub(crate) fn apply(
@@ -1588,15 +1577,15 @@ pub(crate) fn apply(
     }
 
     if matches!(leg.kind, LegKind::Offer)
-        && let Some(peer) = leg.peer
+        && let Some((peer, label)) = leg.opening
     {
         // The opening leg mints the record; a duplicate offer just touches it.
         tasks.entry(leg.task_id.clone()).or_insert_with(|| {
             TaskRecord::open(
                 (*leg.peer_key, peer.clone()),
-                TaskRole::Receiver,
-                TaskPhase::Offered,
+                (TaskRole::Receiver, TaskPhase::Offered),
                 now,
+                label.to_owned(),
             )
         });
     }
@@ -3704,6 +3693,25 @@ mod tests {
         }
     }
 
+    /// The telemetry of this node takes the end of a task from `last_activity`, and the screen
+    /// drops an ended row by that age.
+    #[test]
+    fn a_late_result_after_the_end_does_not_move_the_end() {
+        let mut tasks = working_task_we_opened(Instant::now());
+        receive(&mut tasks, &end_after(TaskState::Completed, 2, 3));
+        let ended = tasks[&tid()].last_activity;
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            receive(&mut tasks, &result_after(0, 2)).news,
+            "the result that the end names comes late"
+        );
+        assert_eq!(
+            tasks[&tid()].last_activity,
+            ended,
+            "the end stays where it was"
+        );
+    }
+
     /// Results that only arrive in another order give no sign before the next beat.
     #[test]
     fn results_that_change_places_give_no_sign() {
@@ -5736,10 +5744,7 @@ mod tests {
                 task_id: &tid(),
                 peer_key: &peer_key("calm-otter"),
                 peer: Some(&Nickname::from("calm-otter")),
-                source: super::LegSource::Message {
-                    seq,
-                    opens_task: false,
-                },
+                source: super::LegSource::Message { seq, opens: None },
                 mine: false,
                 now,
             },
@@ -5757,9 +5762,12 @@ mod tests {
         tasks.entry(tid()).or_insert_with(|| {
             TaskRecord::open(
                 (peer_key("calm-otter"), Nickname::from("calm-otter")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Submitted),
+                (
+                    TaskRole::Initiator,
+                    TaskPhase::of_state(TaskState::Submitted),
+                ),
                 now,
+                "a task".to_owned(),
             )
         });
     }
@@ -5769,7 +5777,7 @@ mod tests {
         LegInfo {
             task_id: Box::leak(Box::new(tid())),
             peer_key: Box::leak(Box::new(peer_key("calm-otter"))),
-            peer: Some(Box::leak(Box::new(Nickname::from("calm-otter")))),
+            opening: Some((Box::leak(Box::new(Nickname::from("calm-otter"))), "a task")),
             kind,
             mine,
             news: true,
@@ -5791,7 +5799,7 @@ mod tests {
         let from_outsider = |kind: LegKind| LegInfo {
             task_id: Box::leak(Box::new(tid())),
             peer_key: outsider_key,
-            peer: Some(outsider),
+            opening: Some((outsider, "a task")),
             kind,
             mine: false,
             news: true,
@@ -5903,7 +5911,7 @@ mod tests {
                 &LegInfo {
                     task_id: &task_id,
                     peer_key,
-                    peer: Some(&Nickname::from("a-peer")),
+                    opening: Some((&Nickname::from("a-peer"), "a task")),
                     kind: LegKind::Offer,
                     mine: false,
                     news: true,
@@ -6101,7 +6109,10 @@ mod tests {
             &LegInfo {
                 task_id: Box::leak(Box::new(tid())),
                 peer_key: Box::leak(Box::new(peer_key("wire-thistle"))),
-                peer: Some(Box::leak(Box::new(Nickname::from("wire-thistle")))),
+                opening: Some((
+                    Box::leak(Box::new(Nickname::from("wire-thistle"))),
+                    "a task",
+                )),
                 kind: LegKind::Offer,
                 mine: false,
                 news: true,
@@ -6128,9 +6139,9 @@ mod tests {
         for (task_id, age) in made.iter().zip(0_u32..) {
             let record = TaskRecord::open(
                 (peer_key("calm-otter"), Nickname::from("calm-otter")),
-                TaskRole::Initiator,
-                TaskPhase::Offered,
+                (TaskRole::Initiator, TaskPhase::Offered),
                 start + step * age,
+                "a task".to_owned(),
             );
             tasks.insert(task_id.clone(), record);
         }
@@ -6168,7 +6179,7 @@ mod tests {
         let offer = |task_id: &'static str, peer: &'static str| LegInfo {
             task_id: Box::leak(Box::new(TaskId::from(task_id))),
             peer_key: Box::leak(Box::new(peer_key(peer))),
-            peer: Some(Box::leak(Box::new(Nickname::from(peer)))),
+            opening: Some((Box::leak(Box::new(Nickname::from(peer))), "a task")),
             kind: LegKind::Offer,
             mine: false,
             news: true,
@@ -7519,7 +7530,7 @@ mod tests {
                 peer: Some(&Nickname::from("calm-otter")),
                 source: super::LegSource::Message {
                     seq: 1,
-                    opens_task: true,
+                    opens: Some("a task"),
                 },
                 mine: false,
                 now: Instant::now(),
@@ -7832,7 +7843,7 @@ mod tests {
                 &LegInfo {
                     task_id: &task_id,
                     peer_key: &flooder,
-                    peer: Some(&Nickname::from("wire-thistle")),
+                    opening: Some((&Nickname::from("wire-thistle"), "a task")),
                     kind: LegKind::Offer,
                     mine: false,
                     news: true,
@@ -7860,7 +7871,7 @@ mod tests {
         let offer = |task_id: &'static str, key_name: &'static str| LegInfo {
             task_id: Box::leak(Box::new(TaskId::from(task_id))),
             peer_key: Box::leak(Box::new(peer_key(key_name))),
-            peer: Some(Box::leak(Box::new(Nickname::from("calm-otter")))),
+            opening: Some((Box::leak(Box::new(Nickname::from("calm-otter"))), "a task")),
             kind: LegKind::Offer,
             mine: false,
             news: true,
@@ -7915,9 +7926,9 @@ mod queued_end_tests {
         let mut app = A2aApp::new();
         let record = super::TaskRecord::open(
             (peer.author_key(), Nickname::from("calm-otter")),
-            super::TaskRole::Receiver,
-            super::TaskPhase::Offered,
+            (super::TaskRole::Receiver, super::TaskPhase::Offered),
             Instant::now(),
+            "a task".to_owned(),
         );
         app.tasks.insert(task_id.clone(), record);
         (app, task_id, peer, now)
@@ -8157,7 +8168,8 @@ mod queued_end_tests {
         let task_id = TaskId::from("550e8400-e29b-41d4-a716-446655440000");
         let record = |other: &Identity, role, phase| {
             let other = (other.author_key(), Nickname::from("other"));
-            let record = super::TaskRecord::open(other, role, phase, Instant::now());
+            let record =
+                super::TaskRecord::open(other, (role, phase), Instant::now(), "a task".to_owned());
             std::collections::HashMap::from([(task_id.clone(), record)])
         };
         let canceled = super::TaskPhase::Ended(super::TaskEnd::Canceled);

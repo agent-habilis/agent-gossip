@@ -11,6 +11,7 @@ use habilis_network::protocol::messages::{Authored, Verified, WireFrame};
 use habilis_network::protocol::{
     AuthorKey, Channel, DedupKey, MeshId, Nickname, ShardGroup, UnixSecs,
 };
+use habilis_network::runtime::MemberRole;
 use habilis_network::util::bounded_fifo_set::BoundedFifoSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::{Receiver, Sender};
@@ -18,15 +19,15 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::a2a::a2a_binding::A2aBinding;
 use crate::a2a::approval_verdict::ApprovedResult;
+use crate::a2a::ask_budget::{AskBudget, REPAIR_LIMITS, TELEMETRY_LIMITS};
 use crate::a2a::extensions::{
     META_PROGRESS, META_SEQ, META_STATUS_TEXT, META_STATUS_TRUNCATED, META_WAITING,
 };
-use crate::a2a::repair_budget::RepairBudget;
 use crate::a2a::rpc_error::{self, A2aRequest, RpcError};
 use crate::a2a::send_outcome::SendOutcome;
 #[cfg(feature = "adversarial")]
 use crate::a2a::session_request::TaskProbe;
-use crate::a2a::status_update_params::{Progress, capped_text, clean_label, last_result};
+use crate::a2a::status_update_params::{Progress, capped_text, last_result};
 use crate::a2a::surfaced_event::SurfacedState;
 use crate::a2a::task_list_file::{TaskListFile, role_of_entry};
 use crate::a2a::task_phase::{PhaseLeg, ReachablePhases, TaskPhase};
@@ -36,8 +37,7 @@ use crate::a2a::task_record::{ClosedTasks, TaskRecord};
 use crate::a2a::unconfirmed_cancels::UnconfirmedCancels;
 use crate::a2a::waited_ping_round::WaitedPingRound;
 use crate::a2a::{
-    META_LABEL, TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record,
-    tuning,
+    TaskId, TaskState, Waiting, a2a_binding, broadcast_params, node, task_record, tuning,
 };
 use crate::cli::daemon_ownership::DaemonOwnership;
 use crate::emission::{Output, OutputEvent, SurfacedTap};
@@ -189,6 +189,7 @@ pub(crate) struct A2aApp {
     member: Option<AuthorKey>,
     /// The session that owns this daemon and the MCP server that holds it, for the state file.
     ownership: DaemonOwnership,
+    role: MemberRole,
     /// The task list a status line reads, beside the state file. `None` where the daemon keeps no
     /// state file of its own (an in-process session).
     task_list: Option<TaskListFile>,
@@ -228,7 +229,8 @@ pub(crate) struct A2aApp {
     pub(crate) sent_refs: BoundedFifoSet<(String, AuthorKey)>,
     /// How many `shard/repair` asks we serve in a window, by member and in all. The table holds
     /// at most 32 keys and is cleared every 5 s, so it needs no other bound.
-    pub(crate) repair_budget: RepairBudget,
+    pub(crate) repair_budget: AskBudget,
+    pub(crate) telemetry_budget: AskBudget,
     /// How many cached shard frames this node re-sent to requesters. Adversarial-suite only: it
     /// proves that a repair ask was served, whatever else delivers the body.
     #[cfg(feature = "adversarial")]
@@ -355,6 +357,7 @@ impl A2aApp {
             a2a_token: None,
             member: None,
             ownership: DaemonOwnership::default(),
+            role: MemberRole::default(),
             task_list: None,
             output,
             surfaced: SurfacedState::new(),
@@ -365,7 +368,8 @@ impl A2aApp {
             next_own_leg: 0,
             unsent_legs: Vec::new(),
             sent_refs: BoundedFifoSet::new(tuning::CHAT_SURFACED_IDS_CAP),
-            repair_budget: RepairBudget::new(Instant::now()),
+            repair_budget: AskBudget::new(REPAIR_LIMITS, Instant::now()),
+            telemetry_budget: AskBudget::new(TELEMETRY_LIMITS, Instant::now()),
             #[cfg(feature = "adversarial")]
             shards_resent: 0,
             #[cfg(feature = "adversarial")]
@@ -626,6 +630,14 @@ impl A2aApp {
         self.ownership = ownership;
     }
 
+    pub(crate) fn set_role(&mut self, role: MemberRole) {
+        self.role = role;
+    }
+
+    pub(crate) fn role(&self) -> MemberRole {
+        self.role
+    }
+
     pub(crate) fn ownership(&self) -> DaemonOwnership {
         self.ownership
     }
@@ -754,7 +766,7 @@ impl A2aApp {
         let mesh = mesh.as_str().to_owned();
         let author = author.as_str().to_owned();
         let peer = rec.peer.as_str().to_owned();
-        let label = rec.label.clone();
+        let label = Some(rec.label.clone());
         self.output.task_message(OutputEvent::TaskMessage {
             id: String::new(),
             ts: UnixSecs::now(),
@@ -921,9 +933,6 @@ impl A2aApp {
         };
         // Only the task that this node's latest leg went into is answered by it.
         let answers_latest = latest_task == Some(&returned.id);
-        // The worker echoes the label of the brief, so the alarm can name the task, and so can a
-        // notice of a gap.
-        task_record::set_label(&mut self.tasks, &returned.id, peer_key, returned.label);
         let gap = task_record::reconcile_initiator(
             &mut self.tasks,
             task_record::ReconcileParams {
@@ -1084,12 +1093,10 @@ impl A2aResponder {
     }
 }
 
-/// The `Task` that a reply returned: its id, what it says about the task, and the label that the
-/// worker echoes.
+/// The `Task` that a reply returned: its id, what it says about the task.
 struct ReturnedTask {
     id: TaskId,
     snapshot: task_record::Snapshot,
-    label: Option<String>,
 }
 
 /// The `Task` of a JSON-RPC response `body`. A `SendMessage` result is `{"task":…}`, and a
@@ -1125,12 +1132,7 @@ fn returned_task(body: &str) -> Option<ReturnedTask> {
         review,
         last_result: last_result(meta, &id),
     };
-    let label = meta[META_LABEL].as_str().and_then(clean_label);
-    Some(ReturnedTask {
-        id,
-        snapshot,
-        label,
-    })
+    Some(ReturnedTask { id, snapshot })
 }
 
 /// The progress that a task's metadata states: a whole percentage from 0 to 100.
@@ -1799,9 +1801,12 @@ mod tests {
             task_id.clone(),
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Submitted),
+                (
+                    TaskRole::Initiator,
+                    TaskPhase::of_state(TaskState::Submitted),
+                ),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
         let mut parked = waiter(corr);
@@ -1850,9 +1855,9 @@ mod tests {
             let task_id = TaskId::random();
             let mut rec = TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::Approved,
+                (TaskRole::Initiator, TaskPhase::Approved),
                 Instant::now(),
+                "a task".to_owned(),
             );
             rec.seqs = SeqLedger::at((3, 0), 0);
             app.tasks.insert(task_id.clone(), rec);
@@ -2278,9 +2283,9 @@ mod tests {
             TaskId::random(),
             TaskRecord::open(
                 (bob_key(), Nickname::from("bob")),
-                TaskRole::Initiator,
-                TaskPhase::of_state(TaskState::Working),
+                (TaskRole::Initiator, TaskPhase::of_state(TaskState::Working)),
                 Instant::now(),
+                "a task".to_owned(),
             ),
         );
 
@@ -2348,9 +2353,9 @@ mod approval_in_call_tests {
         let mut app = A2aApp::new();
         let record = TaskRecord::open(
             (worker.author_key(), Nickname::from("worker-bot")),
-            TaskRole::Initiator,
-            TaskPhase::InReview,
+            (TaskRole::Initiator, TaskPhase::InReview),
             Instant::now(),
+            "a task".to_owned(),
         );
         app.tasks.insert(task_id.clone(), record);
         task_record::note_follow_up_sent(
