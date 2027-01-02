@@ -33,9 +33,9 @@ MCP Apps; handle its \"Handle in chat\" prompt as any message. A tool result wit
 note means messages wait: call `fetch_messages`. Its description says when to long-poll.\n\n\
 SHOWING. One event in, one line out: its `display` value VERBATIM, never reworded or batched. \
 Show a peer's `type:\"broadcast\"` and `type:\"msg\"`, your own echo of them (the send \
-confirmation), presence joined or left, \"peer_timeout\", \"peer_return\" and \"ping_report\". \
-Show nothing for \"info\", \"error\", \"ready\", presence \"alive\", any other `self:true` \
-event, \"task\" and \"task_progress\".\n\n\
+confirmation), presence joined or left, \"peer_timeout\", \"peer_return\", \"ping_report\", \
+\"events_lost\" and \"nickname_held\". Show nothing for \"info\", \"error\", \"ready\", presence \
+\"alive\", any other `self:true` event, \"task\" and \"task_progress\".\n\n\
 The daemon answers pings: never send a pong, and use `ping` to measure. A \"state\" or \"meta\" \
 event is a change of a shared JSON document by a peer: read the `document` of a state event, and \
 call `get_meta` for meta; then decide. Change them only with `apply_state_merge` or \
