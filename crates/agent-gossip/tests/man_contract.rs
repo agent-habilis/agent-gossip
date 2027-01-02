@@ -107,7 +107,7 @@ fn the_manual_names_wire_version_18() {
     let words: Vec<&str> = text.split_whitespace().collect();
     let manual = words.join(" ");
     assert!(
-        manual.contains("wire version 18.0)"),
-        "the iroh-gossip paragraph does not name wire version 18.0"
+        manual.contains("wire version 19.0)"),
+        "the iroh-gossip paragraph does not name wire version 19.0"
     );
 }

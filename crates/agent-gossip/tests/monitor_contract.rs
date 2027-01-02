@@ -1594,13 +1594,13 @@ async fn test_peers_roster_shape() {
         );
         assert!(entry["path"].is_string(), "path is a string: {entry}");
     }
-    let ip_path = |entry: &serde_json::Value| {
+    let udp_path = |entry: &serde_json::Value| {
         entry["path"]
             .as_str()
-            .is_some_and(|path| path.starts_with("ip"))
+            .is_some_and(|path| path.starts_with("udp"))
     };
     assert!(
-        peers.iter().any(ip_path),
+        peers.iter().any(udp_path),
         "at least one peer should have an active ip path in a localhost mesh: {roster}"
     );
     assert!(
@@ -2132,9 +2132,12 @@ async fn test_call_file_to_unknown_peer_spools_nothing() {
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let spool = habilis_network::util::ensure_mesh_runtime_dir(&common::runtime_base(), &mesh)
-        .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
-        .join(format!("{}.blobs", creator.nickname));
+    let spool = habilis_network::util::ensure_mesh_runtime_dir(
+        &common::runtime_base(),
+        &agent_gossip::FileStem::of_mesh(&mesh),
+    )
+    .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
+    .join(format!("{}.blobs", creator.nickname));
     let spooled = fs::read_dir(&spool).map_or(0, Iterator::count);
     assert_eq!(
         spooled,
@@ -2299,9 +2302,12 @@ async fn test_same_file_on_two_tasks_outlives_the_first() {
 
     // When the last task that holds the blob is reaped too, the spool is empty.
     decline(&mesh, "tf-share-b", &task_ids[1]);
-    let spool = habilis_network::util::ensure_mesh_runtime_dir(&common::runtime_base(), &mesh)
-        .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
-        .join(format!("{}.blobs", creator.nickname));
+    let spool = habilis_network::util::ensure_mesh_runtime_dir(
+        &common::runtime_base(),
+        &agent_gossip::FileStem::of_mesh(&mesh),
+    )
+    .expect("the daemon of this mesh already made its runtime dir, so the lookup only reads it")
+    .join(format!("{}.blobs", creator.nickname));
     let spool_deadline = Instant::now() + Duration::from_secs(15);
     while fs::read_dir(&spool).map_or(0, Iterator::count) > 0 {
         assert!(

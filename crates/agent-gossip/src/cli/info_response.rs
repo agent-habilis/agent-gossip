@@ -38,10 +38,8 @@ pub(crate) async fn live_daemons() -> Vec<InfoResponse> {
 /// Like [`live_daemons`], asking only the sockets in the folders of these
 /// rooms, so a mute daemon of an unrelated room never slows the caller.
 pub(crate) async fn live_daemons_in(gossips: &[&str]) -> Vec<InfoResponse> {
-    let folders: Vec<String> = gossips
-        .iter()
-        .map(|gossip| crate::mesh_prefix(gossip))
-        .collect();
+    let folder_of = |gossip: &&str| crate::FileStem::of_mesh(gossip).as_str().to_owned();
+    let folders: Vec<String> = gossips.iter().map(folder_of).collect();
     let base = crate::runtime_base();
     let paths = ipc::active_socket_paths(&base).filter(|path| in_folders(path, &folders));
     probe_all(paths).await

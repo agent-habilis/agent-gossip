@@ -73,7 +73,6 @@ anyhow.workspace = true
 rustix = { version = "1", default-features = false, features = ["fs", "process", "system", "termios"] }
 uuid.workspace = true
 bytes.workspace = true
-bs58.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `doctor`'s human report — the one operator-facing renderer in the binary.

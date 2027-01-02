@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use habilis_network::protocol::{AuthorKey, Nickname};
+use habilis_network::protocol::{AuthorKey, Nickname, base64url};
 use habilis_network::x25519_dalek::PublicKey;
 
 use super::{
@@ -37,14 +37,14 @@ fn extensions(seal: Option<&PublicKey>) -> Vec<AgentExtension> {
         ),
     ];
     if let Some(key) = seal {
-        let seal_b58 = bs58::encode(key.as_bytes()).into_string();
+        let seal_text = base64url::encode(key.as_bytes());
         extensions.push(AgentExtension {
             uri: EXT_MESH_SEAL.to_string(),
             description: Some(
                 "directed frames (those addressed with a `to`) are sealed to this X25519 key; relays forward + verify the signature but cannot read the body. Broadcast stays public.".to_string(),
             ),
             required: None,
-            params: Some(serde_json::json!({ "x25519": seal_b58 })),
+            params: Some(serde_json::json!({ "x25519": seal_text })),
         });
     }
     extensions
@@ -164,7 +164,7 @@ pub(crate) fn absent_peers<'view>(
 mod tests {
     use std::collections::HashSet;
 
-    use habilis_network::protocol::{AuthorKey, Nickname};
+    use habilis_network::protocol::{AuthorKey, Nickname, base64url};
     use habilis_network::x25519_dalek::PublicKey;
 
     fn key() -> AuthorKey {
@@ -222,7 +222,7 @@ mod tests {
                 .params
                 .as_ref()
                 .expect("the mesh-seal extension always carries params")["x25519"],
-            bs58::encode([7u8; 32]).into_string(),
+            base64url::encode([7u8; 32]),
             "the seal extension carries the x25519 key"
         );
     }

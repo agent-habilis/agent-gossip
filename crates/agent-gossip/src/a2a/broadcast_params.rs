@@ -1538,7 +1538,10 @@ async fn build_offload_parts(
     // shared base at a world-traversable 0755.
     let spool = crate::ensure_mesh_runtime_dir(mesh.as_str())
         .map_err(|error| anyhow::anyhow!("cannot prepare blob spool dir: {error}"))?
-        .join(format!("{author}.blobs"));
+        .join(format!(
+            "{}.blobs",
+            habilis_network::util::FileStem::of_nickname(author.as_str())
+        ));
     // Every offloaded blob inherits the mesh password (if any), so a scraped
     // ticket can't be redeemed without it.
     let password = state.mesh_password();

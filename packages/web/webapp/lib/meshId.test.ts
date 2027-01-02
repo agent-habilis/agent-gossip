@@ -1,56 +1,31 @@
 import { expect, test } from 'bun:test'
 
-import { GOLDEN_MESH_ID, decodeBase58, isMeshId, parseMeshInput } from './meshId.ts'
+import { GOLDEN_MESH_ID, decodeBase64Url, isMeshId, parseMeshInput } from './meshId.ts'
 
 // The id that habilis-network pins in its own suite (mesh id version 2; seed
 // `[7u8; 32]`, name "test", public preset: udp, webrtc, multihop, relay). If
 // this stops validating, this decoder and the engine have diverged and every
 // link the site produces is suspect.
-const ENGINE_V2_ID = 'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqayqqpWMQ'
+const ENGINE_V2_ID = 'AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBHRlc3QCAAcPIKFyiw'
 
 const GOLDEN = GOLDEN_MESH_ID
-
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-
-function encodeBase58(bytes: Uint8Array): string {
-  const digits: number[] = []
-  for (const byte of bytes) {
-    let carry = byte
-    for (let index = 0; index < digits.length; index += 1) {
-      carry += (digits[index] ?? 0) << 8
-      digits[index] = carry % 58
-      carry = Math.floor(carry / 58)
-    }
-    while (carry > 0) {
-      digits.push(carry % 58)
-      carry = Math.floor(carry / 58)
-    }
-  }
-  let text = ''
-  for (const byte of bytes) {
-    if (byte !== 0) break
-    text += '1'
-  }
-  for (const digit of digits.reverse()) text += ALPHABET[digit]
-  return text
-}
 
 async function sha256(input: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', input))
 }
 
-/** Base58check of `payload`, with the double-SHA-256 tail the engine writes. */
+/** Base64Check of `payload`, with the double-SHA-256 tail the engine writes. */
 async function seal(payload: Uint8Array<ArrayBuffer>): Promise<string> {
   const tail = (await sha256(await sha256(payload))).subarray(0, 4)
   const bytes = new Uint8Array(payload.length + 4)
   bytes.set(payload)
   bytes.set(tail, payload.length)
-  return encodeBase58(bytes)
+  return Buffer.from(bytes).toString('base64url')
 }
 
 /** The engine's version 2 id with `config` as its config region. */
 async function withConfig(config: number[]): Promise<string> {
-  const raw = decodeBase58(ENGINE_V2_ID)
+  const raw = decodeBase64Url(ENGINE_V2_ID)
   if (!raw) throw new Error('the engine id does not decode')
   // version, seed, name length, name "test"
   const header = raw.subarray(0, 1 + 32 + 1 + 4)
@@ -70,7 +45,7 @@ test('the engine golden vector validates', async () => {
 })
 
 test('an id of another version is refused', async () => {
-  const raw = decodeBase58(ENGINE_V2_ID)
+  const raw = decodeBase64Url(ENGINE_V2_ID)
   if (!raw) throw new Error('the engine id does not decode')
   const payload = raw.slice(0, raw.length - 4)
   payload[0] = 3
@@ -115,10 +90,8 @@ test('reserved-looking paths cannot collide with an id', async () => {
   }
 })
 
-test('non-base58 characters are rejected', async () => {
-  // 0, O, I and l are excluded from the alphabet precisely so they cannot be
-  // confused for one another when read aloud or retyped.
-  for (const bad of ['0OIl', `${GOLDEN.slice(0, -1)}0`, 'not a hash', '']) {
+test('characters outside the URL-safe alphabet are rejected', async () => {
+  for (const bad of ['a+b', `${GOLDEN}=`, `${GOLDEN.slice(0, -1)}/`, 'not a hash', '']) {
     expect(await isMeshId(bad)).toBe(false)
   }
 })
@@ -144,9 +117,9 @@ test('a URL with no mesh parameter yields null', async () => {
   expect(await parseMeshInput(`https://agent-gossip.com/${GOLDEN}`)).toBe(null)
 })
 
-test('leading ones decode to leading zero bytes', async () => {
-  // Base58 cannot represent a leading zero byte positionally, so they are
-  // reattached by hand; getting that wrong shortens every id starting with '1'.
-  expect([...(decodeBase58('11') ?? [])]).toEqual([0, 0])
-  expect([...(decodeBase58('1z') ?? [])]).toEqual([0, 57])
+test('only 1 spelling of a value decodes', () => {
+  expect([...(decodeBase64Url('AA') ?? [])]).toEqual([0])
+  // A set unused bit, a length that no bytes have.
+  expect(decodeBase64Url('AB')).toBe(null)
+  expect(decodeBase64Url('AAAAA')).toBe(null)
 })

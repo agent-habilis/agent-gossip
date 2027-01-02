@@ -317,7 +317,7 @@ fn forward_lines(stdout: std::process::ChildStdout, sender: &mpsc::Sender<String
 }
 
 /// Stop every daemon that keeps its state in `runtime_base`. A detached daemon writes its state file at
-/// the default path, `<runtime_base>/<gossip prefix>/<nickname>.state.json`, and outlives the server
+/// the default path, `<runtime_base>/<gossip folder>/<nickname>.state.json`, and outlives the server
 /// while the test process, its session, runs.
 fn cleanup_spawned_daemons(runtime_base: &std::path::Path) {
     let Ok(folders) = fs::read_dir(runtime_base) else {

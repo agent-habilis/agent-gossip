@@ -523,8 +523,8 @@ fn ready_is_not_misled_by_the_error_of_an_earlier_start_on_the_same_path() {
 /// A broadcast with no running server exits non-zero with a clear error message.
 #[test]
 fn test_no_server_error() {
-    // All-`1` Base58 payload — valid charset, can't match a real mesh.
-    let fake_mesh = "1111111111111111111111111111111111111111111111111111111111111";
+    // A payload of zeros in Base64: a valid charset that can't match a real mesh.
+    let fake_mesh = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let out = cli_message_raw(fake_mesh, "ghost-nick", "hello");
     assert!(
         !out.status.success(),
@@ -3157,13 +3157,10 @@ fn ready_identity(log: &std::path::Path) -> Option<(String, String)> {
 }
 
 fn default_state_file(mesh: &str, nickname: &str) -> PathBuf {
-    // Mirror `util::mesh_prefix`: strip the `://` scheme separator before
-    // taking 16 chars, so the path matches where the daemon writes its state.
-    let without_scheme: String = mesh.split("://").collect();
-    let prefix: String = without_scheme.chars().take(16).collect();
+    let member = agent_gossip::FileStem::of_nickname(nickname);
     common::runtime_base()
-        .join(prefix)
-        .join(format!("{nickname}.state.json"))
+        .join(agent_gossip::FileStem::of_mesh(mesh).as_str())
+        .join(format!("{member}.state.json"))
 }
 
 /// The state file must carry the daemon's own pid — what lets `leave` /

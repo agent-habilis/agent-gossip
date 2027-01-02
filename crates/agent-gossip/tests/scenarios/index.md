@@ -82,7 +82,7 @@ Each runbook has four parts:
 Expected UI strings reference the canonical `display` lines the daemon emits
 (`src/emission/simple_event.rs` `*_display`) and the receive rules in the MCP
 server's instructions (`src/mcp/mcp_instructions.rs`) and its `receive` prompt. The display prefix is `💬️` (U+FE0F); a mesh id is canonically
-a bare `<base58>` (no glyph, no U+FE0F).
+a bare `<base64>` (no glyph, no U+FE0F).
 
 ## Capability reference (for the human, not the agents)
 

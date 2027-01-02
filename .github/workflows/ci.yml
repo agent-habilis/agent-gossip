@@ -79,6 +79,10 @@ jobs:
         run: |
           bun test scripts/naming/naming.test.ts
           bun scripts/naming/naming.ts
+      - name: One text form of bytes
+        run: |
+          bun test scripts/base64-only/base64-only.test.ts
+          bun scripts/base64-only/base64-only.ts
       # Needs a Rust toolchain: the test runs rustdoc and clippy on a scratch crate.
       # `cache: false`: that crate builds in a temp `CARGO_TARGET_DIR`, which the
       # cache never holds.

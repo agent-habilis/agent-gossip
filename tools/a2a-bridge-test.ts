@@ -75,7 +75,7 @@ async function waitForUrl(url: string, tries = 100): Promise<void> {
  * Read a spawned process's stdout until `expose` announces its ticket.
  *
  * Anchored on the `a2a connect <ticket>` line `expose` prints rather than on
- * the ticket's own shape: tickets are bare Base58Check with no sigil, so there
+ * the ticket's own shape: tickets are bare Base64Check with no sigil, so there
  * is nothing in the token itself to match. An earlier version scanned for a
  * `📡` brand and silently rotted when the brand changed, then vanished.
  */

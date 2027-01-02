@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use habilis_network::runtime::{DaemonState, read_record, registry};
-use habilis_network::util::mesh_runtime_dir;
+use habilis_network::util::{FileStem, OfNickname, mesh_runtime_dir};
 
 use super::{base_check, private_folder};
 use crate::a2a::task_list_file::TaskListFile;
@@ -88,16 +88,17 @@ fn sweep_dead_member(base: &Path, lock: &Path) {
         return;
     }
     remove_stale_state_file(&record.state_file, record.pid);
-    let dir = mesh_runtime_dir(base, record.mesh.as_str());
+    let dir = mesh_runtime_dir(base, &FileStem::of_mesh(record.mesh.as_str()));
+    let member = FileStem::of_nickname(record.nickname.as_str());
     // A link in the place of the mesh folder points at files that are not of this member, and the
     // paths below would follow it. The scan of old logs skips such a folder in the same way.
     if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
         return;
     }
-    remove_socket(&dir.join(format!("{}.ipc.sock", record.nickname.as_str())));
-    set_aside(&dir.join(format!("{}.chunks", record.nickname.as_str())));
+    remove_socket(&dir.join(format!("{member}.ipc.sock")));
+    set_aside(&dir.join(format!("{member}.chunks")));
     drop(file);
-    remove_set_aside(&dir, record.nickname.as_str());
+    remove_set_aside(&dir, &member);
 }
 
 /// Open `<state_file>.key.lock` with `O_NOFOLLOW | O_NONBLOCK` after verifying that no other user
@@ -238,8 +239,8 @@ fn set_aside(path: &Path) {
 
 /// Delete each folder that a sweep set aside for this member, the one of this sweep and the one of an
 /// earlier sweep that ended before its delete.
-fn remove_set_aside(dir: &Path, nickname: &str) {
-    let prefix = format!("{nickname}.chunks{ASIDE_MARK}");
+fn remove_set_aside(dir: &Path, member: &FileStem<OfNickname>) {
+    let prefix = format!("{member}.chunks{ASIDE_MARK}");
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -278,13 +279,13 @@ fn sweep_orphan_logs(base: &Path, now: SystemTime) {
         let mut removed_any = false;
         for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = file.file_name();
-            let Some(nickname) = name
+            let Some(member) = name
                 .to_str()
                 .and_then(|name| name.strip_suffix(".tracing.log"))
             else {
                 continue;
             };
-            let socket = dir.join(format!("{nickname}.ipc.sock"));
+            let socket = dir.join(format!("{member}.ipc.sock"));
             if std::fs::symlink_metadata(socket).is_err() && remove_old_log(&file.path(), now) {
                 removed_any = true;
             }
@@ -323,7 +324,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use habilis_network::protocol::MeshId;
-    use habilis_network::util::mesh_runtime_dir;
+    use habilis_network::util::{FileStem, mesh_runtime_dir};
 
     use super::{DEAD_LOG_KEEP, sweep_dead_members, sweep_logs, sweep_orphan_logs};
     use crate::cli::base_check::fixtures::Bases;
@@ -456,7 +457,7 @@ mod tests {
     fn a_sweep_removes_the_chunk_folder_that_an_earlier_sweep_set_aside() {
         let base = scratch("set-aside");
         let mesh = MeshId::from("AbCdEf1234");
-        let dir = mesh_runtime_dir(&base, mesh.as_str());
+        let dir = mesh_runtime_dir(&base, &FileStem::of_mesh(mesh.as_str()));
         let chunks = dir.join("swift-cedar.chunks");
         let earlier = dir.join("swift-cedar.chunks.removing-77");
         let other_member = dir.join("calm-reef.chunks.removing-77");
@@ -494,7 +495,8 @@ mod tests {
     fn a_sweep_removes_the_task_list_of_a_dead_member() {
         let base = scratch("task-list");
         let mesh = MeshId::from("AbCdEf1234");
-        std::fs::create_dir_all(mesh_runtime_dir(&base, mesh.as_str())).expect("writable");
+        std::fs::create_dir_all(mesh_runtime_dir(&base, &FileStem::of_mesh(mesh.as_str())))
+            .expect("writable");
         let state_file = base.join("session.json");
         let dead_pid = 2_000_000_000_u32;
         std::fs::write(&state_file, format!(r#"{{"pid":{dead_pid}}}"#)).expect("writable");
@@ -525,7 +527,7 @@ mod tests {
     fn a_lock_file_that_is_a_link_is_not_swept_through() {
         let base = scratch("linked-lock");
         let mesh = MeshId::from("AbCdEf1234");
-        let dir = mesh_runtime_dir(&base, mesh.as_str());
+        let dir = mesh_runtime_dir(&base, &FileStem::of_mesh(mesh.as_str()));
         std::fs::create_dir_all(&dir).expect("writable");
         let chunks = dir.join("swift-cedar.chunks");
         std::fs::create_dir_all(&chunks).expect("writable");

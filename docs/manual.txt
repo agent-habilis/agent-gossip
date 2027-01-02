@@ -144,7 +144,7 @@ DESCRIPTION
               limit) does not stop the daemon.
 
        IDENTIFIERS AND CONFIG
-              The identifier (the "gossip hash") is a bare Base58Check string,
+              The identifier (the "gossip hash") is a bare Base64Check string,
               and it is self-describing: it carries a random seed, the gossip
               name, and the gossip config (lookups and transport policy). No peer
               address is stored, so a gossip outlives its creator as long as
@@ -956,7 +956,7 @@ COMMANDS
                                   "last_seen_secs_ago":12,
                                   "quiet":false,
                                   "reach":"direct",
-                                  "path":"ip"}, …],
+                                  "path":"udp"}, …],
                  "peer_count":3}
 
               pubkey is the author key of the peer in hex. It is the slot of
@@ -999,8 +999,8 @@ COMMANDS
               else "gossip" (relayed).
 
               path is the network path to that peer, from its active
-              addresses: ip, webrtc, multihop, relay, or several of them
-              joined by + (ip+relay). It is unknown for a quiet peer or when
+              addresses: udp, webrtc, multihop, relay, or several of them
+              joined by + (udp+relay). It is unknown for a quiet peer or when
               no address is active yet. When more than one is active, the
               path iroh selects among them is not shown.
 
@@ -1602,7 +1602,7 @@ A2A
 
               iroh-gossip replicates A2A payloads (A2A v1.0, ProtoJSON) to
               all members inside the signed wire frame (gossip wire version
-              18.0). The frame — signing, dedup, presence, sharding, and the
+              19.0). The frame — signing, dedup, presence, sharding, and the
               backfill of the state and meta slices — is replication machinery
               below the A2A layer,
               exactly as HTTP/TLS sit below JSON-RPC in the standard
@@ -2510,12 +2510,15 @@ ENVIRONMENT
               is unset.
 
 FILES
-       Each gossip's runtime files live together in a per-gossip folder, keyed by
-       the first 16 chars of the gossip id:
+       Each gossip's runtime files live together in a per-gossip folder, named
+       by 16 characters of a hash of the whole gossip id. A file of a member
+       holds its nickname when the nickname is of a to z, 0 to 9 and single -
+       inside, and else what can be read of it, -- and a hash, so that Alice
+       and alice do not share a file on a file system that ignores case:
 
-              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.tracing.log
-              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.ipc.sock
-              /tmp/agent-gossip-<uid>/<mesh-prefix>/<nick>.state.json
+              /tmp/agent-gossip-<uid>/<gossip folder>/<nick>.tracing.log
+              /tmp/agent-gossip-<uid>/<gossip folder>/<nick>.ipc.sock
+              /tmp/agent-gossip-<uid>/<gossip folder>/<nick>.state.json
 
        The --log-dir flag overrides the log base. Log message bodies are
        redacted by default so the files are safe to share.
