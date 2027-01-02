@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use vergen_gitcl::{Emitter, GitclBuilder};
@@ -8,16 +8,13 @@ use vergen_gitcl::{Emitter, GitclBuilder};
 ///
 /// An untracked file does not count: `cargo install --git` puts a `.cargo-ok` of its own into the
 /// checkout, and that is no change of the source.
-pub(crate) fn write(
-    folder: PathBuf,
-    out: &mut impl Write,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn write(folder: &Path, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let with_untracked = false;
     let mut stamp = GitclBuilder::default();
     let mut gitcl = stamp.sha(true).dirty(with_untracked).build()?;
-    gitcl.at_path(folder.clone());
+    gitcl.at_path(folder.to_path_buf());
     Emitter::default().add_instructions(&gitcl)?.emit_to(out)?;
-    watch_tracked_files(&folder, out)
+    watch_tracked_files(folder, out)
 }
 
 /// Makes cargo stamp again when a tracked file changes, and when it changes back.

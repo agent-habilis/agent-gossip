@@ -39,7 +39,7 @@ impl Checkout {
 
     fn stamp(&self) -> String {
         let mut out = Vec::new();
-        git_stamp::write(self.0.clone(), &mut out).expect("the checkout has a commit to name");
+        git_stamp::write(&self.0, &mut out).expect("the checkout has a commit to name");
         String::from_utf8(out).expect("cargo reads these lines as text")
     }
 

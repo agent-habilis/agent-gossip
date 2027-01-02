@@ -101,7 +101,7 @@ fn main() {
 fn emit_git_stamp() {
     let package =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    let _ = git_stamp::write(package.clone(), &mut std::io::stdout());
+    let _ = git_stamp::write(&package, &mut std::io::stdout());
     emit_branch_ref_watch(&package);
 }
 
