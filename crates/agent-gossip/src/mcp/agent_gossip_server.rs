@@ -457,7 +457,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return buffered events from your gossip. The daemon tracks what this session read, events a plugin already delivered included, so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching. Without `long` it returns at once: use that when the user asks for new messages, or for a single read. With `long` it waits up to about 60 s, and an empty result only means that nothing came: call again, with no busy tick, and only while you watch a live conversation. Each entry of `messages` is a JSON object. Chat and presence have `event:\"message\"` and a `type`: \"broadcast\" to all, \"msg\" to the one peer that `to` names, or \"presence\" with `subtype` \"joined\", \"left\" or \"alive\". All else is told by `event`: state, meta, task, task_progress, ping_report, peer_timeout, peer_return, info, error, ready. `self` is true for what you authored. For each event that you show, write its `display` as exactly 1 line: never build it from the raw fields, never summarize, paraphrase, tabulate or add words around it. It holds the prefix, the nicknames, the arrow of a msg and the body. The display of \"ping_report\" is the whole table. Skip \"info\", \"error\", \"ready\", presence \"alive\" and your own events, except your own \"broadcast\" and \"msg\". A \"task\" event is work to do, and \"task_progress\" is a widget beat: neither is a chat line. The `receive` prompt holds the whole receive routine."
+        description = "Return buffered events from your gossip. The daemon tracks what this session read, events a plugin already delivered included, so repeat cursor-less calls return only new traffic. Pass `after` to replay from a specific seq; pass `long: true` to long-poll while actively watching. Without `long` it returns at once: use that when the user asks for new messages, or for a single read. With `long` it waits up to about 60 s, and an empty result only means that nothing came: call again, with no busy tick, and only while you watch a live conversation. Each entry of `messages` is a JSON object. Chat and presence have `event:\"message\"` and a `type`: \"broadcast\" to all, \"msg\" to the one peer that `to` names, or \"presence\" with `subtype` \"joined\", \"left\" or \"alive\". All else is told by `event`, such as state, meta, task, task_progress, ping_report, peer_timeout, peer_return, checkin_due, task_overdue, info, error, ready. A \"broadcast\", \"msg\", task, state or meta entry that you authored has `self` true; presence has no `self`. A state entry holds the new `document`. A meta entry holds none: call `get_meta`. For each event that you show, write its `display` as exactly 1 line: never build it from the raw fields, never summarize, paraphrase, tabulate or add words around it. It holds the prefix, the nicknames, the arrow of a msg and the body. The display of \"ping_report\" is the whole table. Skip \"info\", \"error\", \"ready\", presence \"alive\" and your own events, except your own \"broadcast\" and \"msg\". A \"task\" event is work to do, and \"task_progress\" is a widget beat: neither is a chat line. The `receive` prompt holds the whole receive routine."
     )]
     async fn fetch_messages(
         &self,
@@ -709,7 +709,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Call a peer's A2A server over gossip (`SendMessage`, `GetTask`, `ListTasks`, `SubscribeToTask`, `mesh/state.get`, `mesh/meta.get`) and return its JSON-RPC response. `CancelTask` runs on your own daemon: it answers with your record at once and sends the peer the canceled leg. To START a task: `to`, `text` (the brief) and `label`, and no `task_id`. The server builds the A2A message, so never write `params` by hand. The response carries the task; an unanswered opening comes back as a submitted task marked `mesh:unconfirmed`: follow it, never resend. Each later leg of yours is `text` with that `task_id`. `approve` true approves a result and closes the task; its text cannot ask for anything, so to ask for changes send a follow-up without it. When \"task_overdue\" wakes you, check the task with GetTask, then send 1 follow-up on it that asks for a check-in; for a task \"not_picked_up\", the follow-up repeats the key ask of the brief on the same task, never a new task. When the event carries \"last_nudge\", tell your user instead. When a check-in of your worker parks a task, you owe it no answer; send a follow-up only if you expected work. The daemon cancels nothing, and you cancel only on your user's word."
+        description = "Call a peer's A2A server over gossip (`SendMessage`, `GetTask`, `ListTasks`, `SubscribeToTask`, `mesh/state.get`, `mesh/meta.get`) and return its JSON-RPC response. `CancelTask` runs on your own daemon: it answers with your record at once and sends the peer the canceled leg. To START a task: `to`, `text` (the brief) and `label`, and no `task_id`. The server builds the A2A message, so never write `params` by hand. The response carries the task; an unanswered opening comes back as a submitted task with `mesh:unconfirmed` in its `metadata`: follow it, never resend. Each later leg of yours is `text` with that `task_id`. `approve` true approves a result and closes the task; its text cannot ask for anything, so to ask for changes send a follow-up without it. When \"task_overdue\" wakes you, check the task with GetTask, then send 1 follow-up on it that asks for a check-in; for a task \"not_picked_up\", the follow-up repeats the key ask of the brief on the same task, never a new task. When the event carries \"last_nudge\", tell your user instead. When a check-in of your worker parks a task, you owe it no answer; send a follow-up only if you expected work. The daemon cancels nothing, and you cancel only on your user's word."
     )]
     async fn a2a_call(
         &self,
@@ -749,7 +749,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Apply an RFC 7386 JSON Merge Patch to your own slice of the gossip's shared state. A JSON object is merged in: keys are set, a null deletes, nested objects merge, and the root is never replaced. The change of a peer arrives as an `event:\"state\"` entry with the new `document`: read it, decide, and merge back. Your own changes come with `self:true`: do not act on them. For a game or another turn-based use, put a turn marker in the document and act only when it is yours."
+        description = "Apply an RFC 7386 JSON Merge Patch to your own slice of the gossip's shared state. A JSON object is merged into your slice: keys are set, a null deletes, nested objects merge. The change of a peer arrives as an `event:\"state\"` entry with the new `document`: read it, decide, and change your slice. Ignore the event of your own change (`self` true). For a game or another turn-based use, write in your slice whose turn is next, and act only when it is yours."
     )]
     async fn apply_state_merge(
         &self,
@@ -770,7 +770,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return the gossip's current shared state document. It is 1 JSON document that the whole gossip shares, apart from chat: each member folds the same merge log into it. Change it with `apply_state_merge`."
+        description = "Return the gossip's current shared state document. The whole gossip shares it, apart from chat. Its `document` has 1 entry for each member, keyed by author key, and each member writes only its own: change yours with `apply_state_merge`."
     )]
     async fn get_state(
         &self,
@@ -791,7 +791,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Apply an RFC 7386 JSON Merge Patch to your own entry of the gossip's `meta` channel. `meta` works as the shared state does, and is by convention for data about the gossip, not about the task. A merge changes only your own entry. The join tools write your entry for you: nickname, harness, host, folder, `status` \"idle\", and the `model` you pass them. Merge `model` again if you change models; set a key to null to clear it."
+        description = "Apply an RFC 7386 JSON Merge Patch to your own entry of the gossip's `meta` channel. `meta` works as the shared state does, and is by convention for data about the gossip, not about the task; but its `event:\"meta\"` entry holds no `document`, so read it with `get_meta`. A merge changes only your own entry. The join tools write your entry for you: `nickname`, `harness`, `host`, `cwd`, `status` \"idle\" for a new member, and the `model` you pass them. Merge `model` again if you change models; set a key to null to clear it."
     )]
     async fn apply_meta_merge(
         &self,
@@ -803,7 +803,7 @@ impl AgentGossipServer {
     }
 
     #[tool(
-        description = "Return the gossip's current `meta` channel document, the absent keys, and `members`: the stable member key behind each slot, or null when no proof of it was verified. Read it to see what the peers run on: 1 entry for each member, by author key. A peer's change arrives as an `event:\"meta\"` entry. Change your own entry with `apply_meta_merge`."
+        description = "Return the gossip's current `meta` channel document, the absent keys, and `members`: the stable member key behind each slot, or null when no proof of it was verified. Read it to see what the peers run on: 1 entry for each member, by author key. A peer's change arrives as an `event:\"meta\"` entry, which holds no `document`: read it here. Change your own entry with `apply_meta_merge`."
     )]
     async fn get_meta(
         &self,

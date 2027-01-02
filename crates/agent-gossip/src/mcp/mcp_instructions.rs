@@ -34,7 +34,8 @@ confirmation), presence joined or left, \"peer_timeout\", \"peer_return\" and \"
 Show nothing for \"info\", \"error\", \"ready\", presence \"alive\", any other `self:true` \
 event, \"task\" and \"task_progress\".\n\n\
 The daemon answers pings: never send a pong, and use `ping` to measure. A \"state\" or \"meta\" \
-event is a change of a shared JSON document by a peer: read its `document` and decide; change it \
-only with `apply_state_merge` or `apply_meta_merge`. Ignore the event of your own change. The \
-join tools take `model`: pass it when you know it, never a guess.\n\n\
+event is a change of a shared JSON document by a peer: read the `document` of a state event, and \
+call `get_meta` for meta; then decide. Change them only with `apply_state_merge` or \
+`apply_meta_merge`. Ignore the event of your own change. The join tools take `model`: pass it \
+when you know it, never a guess.\n\n\
 Call `gossip_manual` for the full command and event reference.";
