@@ -13,7 +13,8 @@ use serde::Serialize;
 use super::agent::{self, AgentState};
 use super::args::{DoctorOpts, OutputFormat};
 use super::plug_bin::PlugBin;
-use super::{base_check, info_response};
+use super::target::Target;
+use super::{base_check, info_response, session};
 use crate::status as output;
 
 /// Budget for the machine net-report (build endpoint + first completed report).
@@ -341,6 +342,7 @@ async fn active_meshes_section() -> Section {
         );
         checks.push(Check::new(&format!("#{}", info.name), Verdict::Ok, &detail));
     }
+    checks.extend(session::running().iter().flat_map(health_checks));
     if checks.is_empty() {
         checks.push(Check::bare(
             "no active gossips on this machine",
@@ -351,6 +353,22 @@ async fn active_meshes_section() -> Section {
         title: "Active gossips".to_owned(),
         checks,
     }
+}
+
+/// The rows of a daemon that needs a restart. They come from its state file and not from an
+/// answer, so a daemon that answers nothing still gets them.
+fn health_checks(daemon: &Target) -> Vec<Check> {
+    let Some(health) = &daemon.health else {
+        return Vec::new();
+    };
+    let name = format!("<{}> pid {}", daemon.nickname, daemon.pid);
+    let silence = health.silence(daemon.pid).map(|line| (Verdict::Fail, line));
+    let gap = health.version_gap(crate::version());
+    let rows = [silence, gap.map(|line| (Verdict::Warn, line))];
+    let found = rows.into_iter().flatten();
+    found
+        .map(|(verdict, line)| Check::new(&name, verdict, &line))
+        .collect()
 }
 
 // ---- Mode 2: per-mesh connection analysis ---------------------------------
@@ -605,8 +623,72 @@ fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'stati
 mod tests {
     use habilis_network::protocol::{LockedMesh, Mesh, MeshConfig, MeshName, Seed};
 
-    use super::{Verdict, environment_section};
+    use super::{Verdict, environment_section, health_checks};
     use crate::cli::base_check::fixtures::Bases;
+    use crate::cli::daemon_health::DaemonHealth;
+    use crate::cli::daemon_ownership::DaemonOwnership;
+    use crate::cli::target::Target;
+
+    fn daemon(state: Option<&serde_json::Value>) -> Target {
+        Target {
+            path: std::path::PathBuf::from("/nonexistent"),
+            lock: std::path::PathBuf::from("/nonexistent.lock"),
+            mesh: "mesh".to_owned(),
+            name: None,
+            nickname: "clay".to_owned(),
+            pubkey: None,
+            member: serde_json::Value::Null,
+            topic: None,
+            peer_count: None,
+            pid: 39020,
+            start: 0,
+            ownership: DaemonOwnership::default(),
+            health: DaemonHealth::of(state, crate::version(), 1_800_000_000),
+        }
+    }
+
+    #[test]
+    fn a_daemon_gets_a_row_for_each_reason_to_restart_it_and_none_when_it_has_none() {
+        let healthy = serde_json::json!({
+            "ready": true, "last_updated": 1_800_000_000_u64, "version": crate::version(),
+        });
+        let frozen_and_old = serde_json::json!({
+            "ready": true, "last_updated": 1_799_827_200_u64, "version": "0.19.1 (a33cc7f4 dirty:true)",
+        });
+        let rows = |state: Option<&serde_json::Value>| -> Vec<(String, Verdict, String)> {
+            let checks = health_checks(&daemon(state));
+            let row =
+                |check: super::Check| (check.name, check.verdict, check.detail.unwrap_or_default());
+            checks.into_iter().map(row).collect()
+        };
+
+        assert!(
+            rows(None).is_empty(),
+            "a daemon that does not serve yet has no state to judge"
+        );
+        assert!(
+            rows(Some(&healthy)).is_empty(),
+            "a daemon of this binary that writes needs no row"
+        );
+        let found = rows(Some(&frozen_and_old));
+        assert_eq!(
+            found.len(),
+            2,
+            "silence and another version are 2 reasons, got {found:?}"
+        );
+        assert!(
+            matches!(found[0].1, Verdict::Fail) && found[0].2.contains("kill -9 39020"),
+            "a daemon that answers nothing fails the report, which then exits non-zero: {found:?}"
+        );
+        assert!(
+            matches!(found[1].1, Verdict::Warn) && found[1].2.contains("0.19.1"),
+            "a daemon of another version still works, so it is a warning: {found:?}"
+        );
+        assert!(
+            found.iter().all(|row| row.0 == "<clay> pid 39020"),
+            "each row names the daemon by what a user can act on: {found:?}"
+        );
+    }
 
     fn runtime_dir_row(base: &std::path::Path) -> (Verdict, String) {
         let section = environment_section(base);

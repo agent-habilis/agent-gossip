@@ -174,17 +174,23 @@ fn check(document: serde_json::Value, writer: Writer, began: u64) -> Check {
     start_failure::failure_of(&document, began).map_or(Check::NotYet, Check::Failed)
 }
 
+pub(super) fn ready_is_fresh(last_updated: u64) -> bool {
+    is_fresh_at(
+        last_updated,
+        habilis_network::protocol::UnixSecs::now().as_secs(),
+    )
+}
+
 /// True when a `ready: true` state-file write is recent enough to trust —
-/// `last_updated` within `READY_FRESH` of now in *either* direction. A
+/// `last_updated` within `READY_FRESH` of `now` in *either* direction. A
 /// live daemon refreshes `last_updated` every `STATE_REFRESH`, so a value
 /// older than the window means the writer is gone (e.g. a leftover file from a
 /// daemon killed by SIGKILL). A value far in the *future* is equally
 /// untrustworthy — a stale file whose age only looks recent because the wall
 /// clock stepped backward (NTP correction, VM restore) — so it is rejected
-/// too. `UnixSecs::now` is non-negative, so the `i64` math below cannot
+/// too. A Unix time is non-negative, so the `i64` math below cannot
 /// underflow into the past.
-pub(super) fn ready_is_fresh(last_updated: u64) -> bool {
-    let now = habilis_network::protocol::UnixSecs::now().as_secs();
+pub(super) fn is_fresh_at(last_updated: u64, now: i64) -> bool {
     let last_updated = i64::try_from(last_updated).unwrap_or(i64::MAX);
     let skew = now - last_updated; // >0: file is in the past; <0: in the future
     let window = i64::try_from(tuning::READY_FRESH.as_secs()).unwrap_or(i64::MAX);

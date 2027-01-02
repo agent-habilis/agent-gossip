@@ -274,6 +274,15 @@ COMMANDS
                      `ready` flag with `agent-gossip ready` (see "READINESS AND
                      POLLING").
 
+                     The file also holds "version", the text that --version
+                     prints for the binary of the daemon. A daemon keeps the
+                     binary of its start, so an upgrade does not change a
+                     daemon that runs. Before a command talks to a daemon
+                     that records another version, or that wrote no state
+                     for more than 20 s, it prints a "warning:" line on
+                     stderr that says so. To get the new binary, leave and
+                     join again.
+
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside
                      it (<nick>.tasks.json for the default <nick>.state.json,
@@ -1465,6 +1474,11 @@ COMMANDS
               path); Network (local bind, UDP, NAT/hole-punch behavior,
               public address, relay latency); and Active gossips (each daemon
               running on this machine, with its id, name, nickname, and size).
+              Active gossips also reads the state file of each daemon: a
+              daemon that records another version than this binary gets a
+              [!] row, and a daemon that wrote no state for more than 20 s
+              gets a [x] row with the kill command that ends it, because it
+              answers nothing.
               With --gossip GOSSIP, decode that gossip's declared connection methods
               (relay list, mDNS, DHT, or loopback ports) and live-probe which
               reach it, down to the direct-vs-relay path to its rendezvous.
