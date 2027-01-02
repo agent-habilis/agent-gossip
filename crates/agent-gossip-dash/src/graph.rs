@@ -6,10 +6,10 @@ use visage_tui::{
     AlignItems, Animation, Attrs, Border, Color, DivProps, FlexDirection, Position, View, Wire,
 };
 
-use crate::layout::{CARD_SIDES, Card, Label, Layout, Route};
+use crate::layout::{CARD_SIDES, Card, Label, Layout, Route, label_rows, shown_computer};
 use crate::panels::{SIDES, dots};
-use crate::topology::{Link, Peer, Topology};
-use crate::widgets::{BOX_ROWS, Joint, SELECTED, flexible, name_box, row, styled, text};
+use crate::topology::{Computer, Link, Peer, Place, Topology};
+use crate::widgets::{Joint, SELECTED, flexible, name_box, row, styled, text};
 
 /// The selected peer, its links, and the peers at their other ends.
 struct Focus {
@@ -36,7 +36,47 @@ impl Focus {
     }
 }
 
-pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usize>) -> Vec<View> {
+/// The row under the drawing and its names, where [`canvas`] says which links it left out.
+fn end(topology: &Topology, layout: &Layout, names: &[(usize, Label)]) -> i32 {
+    let ends = names.iter().map(|(at, label)| {
+        let link = &topology.links[layout.routes[*at].link];
+        label_rows(link, label).end() + 1
+    });
+    ends.fold(layout.height, i32::max)
+}
+
+/// The rows that [`canvas`] draws on.
+pub(crate) fn rows(topology: &Topology, layout: &Layout, names: &[(usize, Label)]) -> i32 {
+    let note = i32::from(layout.undrawn > 0);
+    let hint = alone(topology, layout).map_or(0, |card| hint_row(card) + 1);
+    (end(topology, layout, names) + note).max(hint)
+}
+
+/// The names on the lines: one for each route of a link of the selected peer.
+pub(crate) fn names(
+    topology: &Topology,
+    layout: &Layout,
+    selected: Option<usize>,
+) -> Vec<(usize, Label)> {
+    let focus = selected.map(|peer| Focus::new(topology, peer));
+    focus.map_or_else(Vec::new, |focus| layout.boxes(topology, &focus.links))
+}
+
+/// The card of a gossip with 1 peer, which has a hint under it.
+fn alone<'layout>(topology: &Topology, layout: &'layout Layout) -> Option<&'layout Card> {
+    let card = layout.cards.first();
+    card.filter(|_| topology.peers.len() == 1)
+}
+
+fn hint_row(card: &Card) -> i32 {
+    card.top + card.height + 1
+}
+
+pub(crate) fn canvas(
+    topology: &Topology,
+    layout: &Layout,
+    (selected, names): (Option<usize>, &[(usize, Label)]),
+) -> Vec<View> {
     let focus = selected.map(|peer| Focus::new(topology, peer));
     let is_dim = |route: &Route| {
         let focus = focus.as_ref();
@@ -65,26 +105,21 @@ pub(crate) fn canvas(topology: &Topology, layout: &Layout, selected: Option<usiz
         View::wires(wires.collect())
     };
     let mut views = vec![layer(false), layer(true)];
-    if let Some(focus) = &focus {
-        let boxes = layout.boxes(topology, &focus.links).into_iter();
-        views.extend(boxes.map(|(at, label)| {
-            let link = &topology.links[layout.routes[at].link];
-            link_label(label, link)
-        }));
-    }
+    views.extend(names.iter().map(|(at, label)| {
+        let link = &topology.links[layout.routes[*at].link];
+        link_label(*label, link)
+    }));
     let cards = layout.cards.iter();
     views.extend(cards.map(|card| peer_card(topology, card, focus.as_ref())));
     if layout.undrawn > 0 {
         let told = format!("{} links not drawn", layout.undrawn);
-        views.push(at((0, layout.height), text(Color::BrightBlack, &told)));
+        let place = (0, end(topology, layout, names));
+        views.push(at(place, text(Color::BrightBlack, &told)));
     }
-    if let ([card], [_]) = (layout.cards.as_slice(), topology.peers.as_slice()) {
+    if let Some(card) = alone(topology, layout) {
         let hint = "no peers yet";
         let half = i32::try_from(hint.len() / 2).unwrap_or(0);
-        let place = (
-            card.left + card.width / 2 - half,
-            card.top + card.height + 1,
-        );
+        let place = (card.left + card.width / 2 - half, hint_row(card));
         views.push(at(place, text(Color::BrightBlack, hint)));
     }
     views
@@ -109,7 +144,27 @@ enum Light {
     Dim,
 }
 
-/// The name of the path, in a box on its line, with the color of the line.
+fn computer_icon(computer: Option<Computer>) -> char {
+    match computer {
+        Some(Computer::Laptop) => '\u{f0322}',
+        Some(Computer::Desktop) => '\u{f01c4}',
+        Some(Computer::Mini) => '\u{f099f}',
+        Some(Computer::Tower) => '\u{f01c5}',
+        Some(Computer::Server) => '\u{f048b}',
+        None => '\u{f0379}',
+    }
+}
+
+pub(crate) fn place_icon(place: Place) -> char {
+    match place {
+        Place::Local => '\u{f0379}',
+        Place::Network => '\u{f0317}',
+        Place::Internet => '\u{f01e7}',
+    }
+}
+
+/// The name of the path, and the place when it is known, in a box on its line, with the color of
+/// the line.
 fn link_label(label: Label, link: &Link) -> View {
     let first = label.left;
     let joint = if label.is_flat {
@@ -117,10 +172,9 @@ fn link_label(label: Label, link: &Link) -> View {
     } else {
         Joint::Ends(usize::try_from(label.column - first - 1).unwrap_or(0))
     };
-    let style = (SELECTED, Attrs::NONE);
-    let name = (SELECTED, Attrs::NONE, link.path.label());
-    let boxed = name_box(style, (SELECTED, LINK), name, joint);
-    at((first, label.row - BOX_ROWS / 2), boxed)
+    let place = link.place.map(|place| (REACH, place.label()));
+    let boxed = name_box(SELECTED, (LINK, link.path.label()), place, joint);
+    at((first, label.row - 1), boxed)
 }
 
 /// A line that moves shows who works for whom: from the sender to the other end.
@@ -155,13 +209,21 @@ const OBSERVER: char = '\u{f0208}';
 const HARNESS: char = '\u{f018d}';
 const MODEL: char = '\u{f01a7}';
 const LINK: char = '\u{f0318}';
+/// Of the second line of the box of a connection: the word beside it tells the place.
+const REACH: char = '\u{f0352}';
 const PING: char = '\u{f0430}';
 const QUIET: char = '\u{f04b2}';
 pub(crate) const TASKS: char = '\u{f0756}';
 pub(crate) const CHAT: char = '\u{f0ede}';
 
-/// A card has a row for each thing that it can say: no row for a harness or a model that the peer
-/// does not tell.
+/// The model as a card says it: without the maker of a Claude model, whose room the version needs.
+fn card_model(model: &str) -> &str {
+    let rest = model.strip_prefix("Claude ").map(str::trim_start);
+    rest.filter(|rest| !rest.is_empty()).unwrap_or(model)
+}
+
+/// The card of an agent has a row for its harness and one for its model, empty until it tells
+/// them.
 fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
     let peer = &topology.peers[card.peer];
     let is_viewer = card.peer == 0;
@@ -209,7 +271,8 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
         PEER,
         styled(color, Attrs::BOLD, &format!("<{}>", peer.nickname)),
     );
-    if peer.open_pane().is_some() {
+    // A row with a dim icon at its right end.
+    let ended = |start: View, icon: char| {
         let inner = DivProps {
             flex_direction: FlexDirection::Row,
             gap: 1,
@@ -218,25 +281,35 @@ fn peer_card(topology: &Topology, card: &Card, focus: Option<&Focus>) -> View {
             ..DivProps::default()
         };
         let color = if is_dim { Color::BrightBlack } else { color };
-        let icon = styled(color, Attrs::DIM, &PANE.to_string());
-        nickname = View::div(inner, vec![flexible(vec![nickname]), icon]);
+        let icon = styled(color, Attrs::DIM, &icon.to_string());
+        View::div(inner, vec![flexible(vec![start]), icon])
+    };
+    if peer.open_pane().is_some() {
+        nickname = ended(nickname, PANE);
     }
     let mut rows = vec![nickname];
     if peer.is_observer {
         rows.push(plain(OBSERVER, "observer"));
     } else {
-        rows.extend(peer.harness.as_deref().map(|told| plain(HARNESS, told)));
-        rows.extend(peer.model.as_deref().map(|told| plain(MODEL, told)));
+        let model = peer.model.as_deref().map(card_model);
+        for (icon, told) in [(HARNESS, peer.harness.as_deref()), (MODEL, model)] {
+            let blank = || text(color, " ");
+            rows.push(told.map_or_else(blank, |told| plain(icon, told)));
+        }
     }
     // This screen has no round trip to itself.
     if !is_viewer {
-        rows.push(if peer.quiet.is_some() {
+        let mut told = if peer.quiet.is_some() {
             // In a dim card nothing stands out.
             let yellow = if is_dim { color } else { Color::BrightYellow };
             line(QUIET, text(yellow, &status(peer)))
         } else {
             plain(PING, &status(peer))
-        });
+        };
+        if let Some(computer) = shown_computer(peer) {
+            told = ended(told, computer_icon(Some(computer)));
+        }
+        rows.push(told);
     }
     if let Some(percent) = topology.progress(card.peer) {
         rows.push(plain(TASKS, &dots(percent)));
@@ -261,5 +334,27 @@ pub(crate) fn span(seconds: i32) -> String {
         ..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
         _ => format!("{}h", seconds / 3600),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::graph;
+
+    #[test]
+    fn only_a_maker_before_another_word_leaves_the_name_of_a_model() {
+        for (told, shown) in [
+            ("Claude Opus 5.6", "Opus 5.6"),
+            ("Claude Sonnet 5.6", "Sonnet 5.6"),
+            ("Claude Haiku 5.5", "Haiku 5.5"),
+            ("Claude Fable 5.2", "Fable 5.2"),
+            ("Claude", "Claude"),
+            ("Claude ", "Claude "),
+            ("Claudette 2", "Claudette 2"),
+            ("claude-opus-5-6", "claude-opus-5-6"),
+            ("gpt-5 Claude ", "gpt-5 Claude "),
+        ] {
+            assert_eq!(graph::card_model(told), shown, "{told:?}");
+        }
     }
 }

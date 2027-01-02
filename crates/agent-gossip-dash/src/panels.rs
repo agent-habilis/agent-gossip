@@ -5,7 +5,7 @@ use std::ops::Range;
 use visage_tui::tui::width;
 use visage_tui::{Attrs, Color, Padding, View};
 
-use crate::graph::{CHAT, PEER, TASKS, span};
+use crate::graph::{CHAT, PEER, TASKS, place_icon, span};
 use crate::topology::{Event, EventKind, Task, TaskState, Topology};
 use crate::widgets::{Pill, bar, column, flexible, panel, row, styled, text};
 
@@ -350,7 +350,9 @@ pub(crate) fn gossip_pill(topology: &Topology, focus: Option<usize>, width: i32)
         .iter()
         .filter(|peer| !peer.is_observer)
         .count();
-    let mut right = format!("{CHAT} #{} {count}", topology.gossip);
+    // As the statusline: the icon tells how far the gossip can be found.
+    let icon = topology.visibility.map_or(CHAT, place_icon);
+    let mut right = format!("{icon} #{} {count}", topology.gossip);
     if let Some(lost) = topology.lost {
         right = no_answer(lost);
     }

@@ -4,17 +4,17 @@ use std::{error, fmt};
 
 use crate::pane::Pane;
 
-/// How two peers with a direct connection reach each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What the data of a direct connection goes over now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Path {
     /// A direct address.
     Udp,
     /// A WebRTC data channel.
     Webrtc,
+    /// Through other members, beside a direct path that is open and not used.
+    Multihop,
     /// Through a relay server.
     Relay,
-    /// Both work, and the connection has not settled on one.
-    UdpRelay,
 }
 
 impl Path {
@@ -22,8 +22,61 @@ impl Path {
         match self {
             Self::Udp => "udp",
             Self::Webrtc => "webrtc",
+            Self::Multihop => "multihop",
             Self::Relay => "relay",
-            Self::UdpRelay => "udp+relay",
+        }
+    }
+}
+
+/// How far something reaches: between the two ends of a connection, or from a gossip to the ones
+/// that can find it. The order is the nearest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    /// On one computer.
+    Local,
+    /// On one network.
+    Network,
+    /// On two networks.
+    Internet,
+}
+
+impl Place {
+    /// The word for it, on the screen and in the state file of a daemon.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Network => "network",
+            Self::Internet => "internet",
+        }
+    }
+}
+
+/// The kind of a computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computer {
+    /// One with its screen, to carry.
+    Laptop,
+    /// One on a desk, with its screen or for a large one.
+    Desktop,
+    /// A small box with no screen of its own.
+    Mini,
+    /// One in a tall case.
+    Tower,
+    /// One with no screen of its own.
+    Server,
+}
+
+impl Computer {
+    /// The word for it in the state file of a daemon.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Laptop => "laptop",
+            Self::Desktop => "desktop",
+            Self::Mini => "mini",
+            Self::Tower => "tower",
+            Self::Server => "server",
         }
     }
 }
@@ -43,6 +96,8 @@ pub struct Peer {
     pub model: Option<String>,
     /// The pane of its agent, when this screen can show it.
     pub pane: Option<Pane>,
+    /// The kind of the computer that it runs on, when it tells.
+    pub computer: Option<Computer>,
     /// A peer that does not answer does not tell its tasks, so the tasks that are listed can miss
     /// some of its own.
     pub reports_tasks: bool,
@@ -67,6 +122,8 @@ pub struct Link {
     pub ends: (usize, usize),
     /// How the two reach each other.
     pub path: Path,
+    /// How far apart the two are, when it is known.
+    pub place: Option<Place>,
     /// The end that an open task comes from. The task may go on to a peer behind the other end.
     pub sender: Option<usize>,
 }
@@ -80,6 +137,8 @@ pub struct Link {
 pub struct Snapshot {
     /// The name of the gossip.
     pub gossip: String,
+    /// How far the gossip can be found, when it is known.
+    pub visibility: Option<Place>,
     /// The observer first.
     pub peers: Vec<Peer>,
     /// The direct connections.
@@ -121,6 +180,7 @@ impl error::Error for InvalidSnapshot {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
     pub(crate) gossip: String,
+    pub(crate) visibility: Option<Place>,
     pub(crate) peers: Vec<Peer>,
     pub(crate) links: Vec<Link>,
     pub(crate) tasks: Vec<Task>,
@@ -136,6 +196,7 @@ impl Topology {
     pub fn new(snapshot: Snapshot) -> Result<Self, InvalidSnapshot> {
         let Snapshot {
             gossip,
+            visibility,
             peers,
             links,
             tasks,
@@ -166,6 +227,7 @@ impl Topology {
         }
         Ok(Self {
             gossip,
+            visibility,
             peers,
             links,
             tasks,
@@ -406,6 +468,7 @@ mod tests {
             key: key.to_owned(),
             is_observer: false,
             pane: None,
+            computer: None,
             harness: None,
             model: None,
             reports_tasks: false,
@@ -418,6 +481,7 @@ mod tests {
         Link {
             ends: (one, two),
             path: Path::Udp,
+            place: None,
             sender: Some(one),
         }
     }
@@ -514,6 +578,7 @@ mod tests {
         let link = |other| Link {
             ends: (0, other),
             path: Path::Udp,
+            place: None,
             sender: None,
         };
         let snapshot = Snapshot {

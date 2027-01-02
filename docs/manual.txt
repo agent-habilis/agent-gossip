@@ -278,6 +278,11 @@ COMMANDS
                      `ready` flag with `agent-gossip ready` (see "READINESS AND
                      POLLING").
 
+                     For a status line, the state file also tells
+                     "visibility", how far the lookups of the gossip reach:
+                     "local" (loopback alone), "network" (mDNS and nothing
+                     wider) or "internet" (a DHT or a relay).
+
                      For a status line and the plugins, the state file names the
                      daemon's task list as "tasks_file": a JSON file beside
                      it (<nick>.tasks.json for the default <nick>.state.json,
@@ -578,7 +583,10 @@ COMMANDS
                     read the peer's derived shared-state / meta document
                 mesh/telemetry.get
                     what the screen of `dash` asks: the peer's own
-                    tasks, named by a one-way digest, and direct links
+                    tasks, named by a one-way digest, its direct links,
+                    each with the path in use and its place (local,
+                    network or internet), and the kind of its computer.
+                    What the peer does not know is absent. No address
               Mutating global ops (mesh/state.merge, mesh/meta.merge) and
               broadcast SendMessage are refused. --params overrides --text /
               --task-id / --label with a raw JSON-RPC params object.
@@ -1090,10 +1098,23 @@ COMMANDS
 
               The screen asks its daemon every 2 seconds and pings every
               15. It shows each peer with the harness and model of its
-              meta entry, or as an observer in place of them. The title
-              counts the agents, the quiet ones too, and no observer. It
-              shows the direct links of each peer with
-              their open paths. The round trip to a peer is the one that
+              meta entry, or as an observer in place of them. The card of
+              an agent keeps a row for each of the two, empty until the
+              agent tells it. A card names a model without a leading
+              `Claude `, as `Opus 5.6`. The title
+              counts the agents, the quiet ones too, and no observer, and
+              its icon tells the visibility of the gossip. Each card has
+              the icon of the kind of its computer. The screen shows the
+              direct links of each peer, each with the path that its data
+              takes now: udp, webrtc, multihop or relay. A path that is
+              open beside it and not used is not shown. The box of a link
+              also names how far away the other end is on that path
+              (local, network or internet). When the two ends tell
+              different places, the nearer one holds, so one end alone can
+              say nearer. When they tell different paths, the end with the
+              lower key is believed, and the place is the one told for
+              that path.
+              The round trip to a peer is the one that
               the connection measures, and else the one of the ping. A link
               is drawn once one of its ends has told its path, and keeps
               the last one while the link is there.
@@ -1117,17 +1138,18 @@ COMMANDS
               does not answer, as its tasks can be missing.
               The log tells who joined, left, went quiet and came back,
               the first line of each broadcast, each step of a task and
-              each link that changed its path, with the local time of
-              this machine. A peer that shows up in the first 10 seconds
+              each link whose path in use changed, with the local time of
+              this machine. A change of the path gives a line when the end
+              that told the one before tells the new one. A peer that shows up in the first 10 seconds
               counts as one that was there before. A task that only one
               of its parties tells of, while the other answers, makes no
-              line. A round adds 8 task lines that name one member at
-              most. A task that ended here does not come back. A task
+              line. A round adds 8 task and path lines that name one
+              member at most. A task that ended here does not come back. A task
               with a party that left has no row, and the log tells how
               it ended. When the daemon does not answer, the screen says
               for how long. A card keeps its
               place until a peer comes or goes, or the window changes
-              its width.
+              its size.
 
        dash --mock
               Open the full-screen view with a made-up gossip. `m` changes

@@ -11,7 +11,7 @@ use crate::a2a::broadcast_params::{BroadcastA2aCallParams, broadcast_a2a_call};
 use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::TELEMETRY_GET;
 use crate::a2a::status_update_params;
-use crate::a2a::telemetry_report::{self, LINKS_MAX, PATH_KINDS, TASKS_MAX, TelemetryReport};
+use crate::a2a::telemetry_report::{self, LINKS_MAX, TASKS_MAX, TelemetryReport};
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
 /// The most peers that one command asks. The other half of the waiter registry is for real
@@ -117,9 +117,6 @@ fn report_of(reply: &Value) -> Option<TelemetryReport> {
         let label = status_update_params::clean_label(&task.label);
         task.label = status_update_params::label_or_data(label);
     }
-    for link in &mut report.links {
-        link.paths.truncate(PATH_KINDS);
-    }
     Some(report)
 }
 
@@ -128,6 +125,7 @@ mod tests {
     use habilis_network::protocol::AuthorKey;
     use serde_json::json;
 
+    use crate::a2a::telemetry_report::LINKS_MAX;
     use crate::a2a::tuning::TASK_LABEL_MAX_CHARS;
 
     #[test]
@@ -169,7 +167,7 @@ mod tests {
             task(&"g".repeat(32)),
             task(&good.repeat(2)),
         ];
-        let links = json!([{"peer": key, "paths": vec!["udp"; 1000]}]);
+        let links = json!(vec![json!({"peer": key, "path": "udp"}); LINKS_MAX + 1]);
         let report =
             super::report_of(&json!({"result": {"tasks": tasks, "cut": false, "links": links}}))
                 .expect("a reply of this shape");
@@ -180,6 +178,6 @@ mod tests {
             TASK_LABEL_MAX_CHARS,
             "a member is not trusted"
         );
-        assert_eq!(report.links[0].paths.len(), 3, "there are 3 kinds of path");
+        assert_eq!(report.links.len(), LINKS_MAX, "no more than a member has");
     }
 }

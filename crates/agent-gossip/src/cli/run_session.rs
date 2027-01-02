@@ -16,8 +16,10 @@ use crate::a2a::a2a_app::{A2aApp, Startup, SurfacedIo};
 use crate::a2a::a2a_binding;
 use crate::a2a::task_list_file::TaskListFile;
 use crate::api;
+use crate::computer_kind::computer_kind;
 use crate::emission::{Output, OutputMode};
 use crate::process_ref::ProcessRef;
+use crate::visibility::visibility;
 
 /// Validate an operator-supplied `--state-file` path at startup: it must be valid UTF-8 (so the
 /// daemon record and CLI commands can round-trip it) and its parent directory, if named, must
@@ -120,8 +122,17 @@ async fn serve(
     } else {
         None
     };
+    let seen_from = if let SetupKind::Create { config, .. } = &kind {
+        Some(visibility(&config.lookups))
+    } else if let SetupKind::Join { mesh, .. } | SetupKind::Topic { mesh, .. } = &kind {
+        Some(visibility(mesh.lookups()))
+    } else {
+        None
+    };
     let out = Output::new(OutputMode::Json, shared.filter_self);
     let role = shared.role;
+    // Read early: the telemetry report and the screen tell it once the system has answered.
+    let computer = computer_kind();
     // The CLI owns the a2a application state. Tap its output so surfaced events
     // reach the app-side `poll`/`fetch` ring; the engine emits `NodeEvent`s
     // through `io.sink()` (`cfg.sink`) and the app's own `Output` render the
@@ -172,6 +183,8 @@ async fn serve(
     app.set_member(config.member_key());
     app.set_ownership(ownership);
     app.set_role(role);
+    app.set_visibility(seen_from);
+    app.set_computer(computer);
     if let Some(state_file) = state_file_of(shared.state_file.as_deref(), &config) {
         app.set_task_list(TaskListFile::new(TaskListFile::beside(&state_file)));
     }

@@ -1,6 +1,7 @@
 //! The state of the full-screen view, its keys and its mouse.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use visage_tui::tui::layout;
 use visage_tui::{ComponentBox, DivProps, Signal, Step, View};
 
 use crate::graph;
-use crate::layout::{Card, Layout, Placement, Point, label_columns};
+use crate::layout::{Card, Label, Layout, Placement, Point, label_columns, label_rows};
 use crate::pane::Pane;
 use crate::panels::{
     BOX_PADDING, Footer, Kind, PANEL, Room, Selected, events_of, footer, gossip_pill, log,
@@ -57,8 +58,29 @@ pub fn show(first: Topology, source: impl Source + 'static) -> io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Press {
     mouse: MouseEvent,
-    /// The row of the layout under it.
+    /// The rows scrolled, plus the screen row of the press. Less the row of the mouse later, it
+    /// is the new scroll.
     row: i32,
+    /// The rows that the user could scroll at the press.
+    travel: i32,
+}
+
+/// What may move a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bounds {
+    /// The keys of the peers, in one order for each snapshot.
+    nodes: BTreeSet<String>,
+    size: Size,
+}
+
+impl Bounds {
+    fn new(topology: &Topology, size: Size) -> Self {
+        let peers = topology.peers.iter();
+        Self {
+            nodes: peers.map(|peer| peer.key.clone()).collect(),
+            size,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -67,7 +89,8 @@ struct Shown {
     source: Rc<RefCell<dyn Source>>,
     /// Moves the wave of the tasks.
     tick: Signal<i32>,
-    /// The first row in the window.
+    /// The rows that the user has scrolled. Only a user writes them, so that the drawing never
+    /// moves a card by itself.
     top: Signal<i32>,
     /// The key of the peer that the user looks at. An index would move to another peer when a
     /// snapshot lists them in another way.
@@ -84,6 +107,9 @@ struct Shown {
     notice: Signal<Option<&'static str>>,
     /// Where the cards are, from one snapshot to the next.
     placement: Rc<RefCell<Option<Placement>>>,
+    /// The nodes and the size of the last scene. A change of one of them may move the cards, and
+    /// so it also brings a scroll back to the end of the drawing.
+    laid: Rc<RefCell<Option<Bounds>>>,
 }
 
 impl Shown {
@@ -100,6 +126,7 @@ impl Shown {
             dragged: Signal::new(false),
             notice: Signal::new(None),
             placement: Rc::default(),
+            laid: Rc::default(),
         }
     }
 
@@ -155,10 +182,25 @@ impl Shown {
         Scene::new(topology, view, size, &mut self.placement.borrow_mut())
     }
 
-    /// The first row that the window shows, and the rows that do not fit.
+    /// The scene that the screen draws. It writes the scroll only when the nodes or the size
+    /// changed since the last one.
+    fn drawn_scene(&self, topology: Rc<Topology>, view: Viewpoint, size: Size) -> Scene {
+        let mut scene = Scene::new(topology, view, size, &mut self.placement.borrow_mut());
+        let bounds = Bounds::new(&scene.topology, size);
+        let last = self.laid.replace(Some(bounds.clone()));
+        let is_new = last.is_some_and(|last| last != bounds);
+        if is_new && scene.scrolled > scene.travel {
+            scene.offset -= scene.scrolled - scene.travel;
+            scene.scrolled = scene.travel;
+            self.top.set(scene.travel);
+        }
+        scene
+    }
+
+    /// The rows that the user has scrolled, and the rows that the user can scroll.
     fn view(&self, size: Size) -> (i32, i32) {
         let scene = self.scene(size);
-        (scene.offset.max(0), scene.hidden.max(0))
+        (scene.scrolled, scene.travel)
     }
 
     /// Selects a peer, and scrolls until its card is in the window.
@@ -168,9 +210,10 @@ impl Shown {
         let Some(card) = scene.layout.cards.iter().find(|card| card.peer == peer) else {
             return;
         };
-        let last = card.top + card.height - window(size, scene.full).1;
-        let top = scene.offset.max(last).min(card.top);
-        self.top.set(top.clamp(0, scene.hidden.max(0)));
+        let rest = scene.offset - scene.scrolled;
+        let last = card.top + card.height - graph_window(size, scene.full).1 - rest;
+        let top = scene.scrolled.max(last).min(card.top - rest);
+        self.top.set(top.clamp(0, scene.travel));
     }
 
     /// Goes to the next card on the screen, or to the one before it.
@@ -241,18 +284,19 @@ impl Shown {
             self.skipped.set((skipped + rows).clamp(0, hidden));
             return;
         }
-        let (top, hidden) = self.view(size);
-        self.top.set((top + rows).clamp(0, hidden));
+        let (top, travel) = self.view(size);
+        self.top.set((top + rows).clamp(0, travel));
     }
 
     /// The row under the pointer at the press stays under it. A finger moves by a cell when it
     /// taps, so this much is still a click, on the cell of the press.
     fn drag(&self, size: Size, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            let row = self.view(size).0 + i32::from(mouse.row);
+            let (scrolled, travel) = self.view(size);
+            let row = scrolled + i32::from(mouse.row);
             // A phone has no key: a tap takes the notice away too.
             self.notice.set(None);
-            self.held.set(Some(Press { mouse, row }));
+            self.held.set(Some(Press { mouse, row, travel }));
             self.dragged.set(false);
         } else if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             let Some(press) = self.held.peek() else {
@@ -265,7 +309,8 @@ impl Shown {
             }
             let is_graph = self.full.peek().is_none_or(|kind| kind == Kind::Topology);
             if self.dragged.peek() && is_graph {
-                self.top.set(press.row - i32::from(mouse.row));
+                let top = press.row - i32::from(mouse.row);
+                self.top.set(top.clamp(0, press.travel));
             }
         } else if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             let press = self.held.peek();
@@ -345,6 +390,12 @@ fn window((width, height): Size, full: Option<Kind>) -> Size {
     ((width - sides).max(0), (height - taken).max(0))
 }
 
+/// The window of the graph. A list that fills the window leaves it as it is among the boxes, where
+/// it shows again.
+fn graph_window(size: Size, full: Option<Kind>) -> Size {
+    window(size, full.filter(|kind| *kind == Kind::Topology))
+}
+
 /// The columns of the two boxes that are side by side: the tasks and the log. The layout shares
 /// the row between them, and this asks it what each one gets.
 fn side_by_side(width: i32) -> [i32; 2] {
@@ -368,16 +419,20 @@ struct Scene {
     layout: Layout,
     /// The peer that the user looks at, if it is still there.
     selected: Option<usize>,
+    /// The names on the lines of the selected peer. To place them is the costly part of a frame.
+    names: Vec<(usize, Label)>,
     full: Option<Kind>,
     skipped: i32,
     /// Whether the source has another gossip.
     switches: bool,
     notice: Option<&'static str>,
-    /// The rows of the graph that do not fit. It is negative if the window has free rows.
-    hidden: i32,
-    /// The row of the graph that is the first in the window. A graph that is lower than the window
-    /// is in the middle of it, and then this is negative.
+    /// The row of the graph that is the first in the window. It is negative where the window has
+    /// free rows over the graph.
     offset: i32,
+    /// The rows that the user has scrolled, from where the graph is with no scroll.
+    scrolled: i32,
+    /// The rows that the user can scroll.
+    travel: i32,
 }
 
 impl Scene {
@@ -398,19 +453,10 @@ impl Scene {
 
     /// The card whose pane a tap just outside it means: none where the name of a line is.
     fn card_beside(&self, (column, row): Point) -> Option<&Card> {
-        let links = self.topology.links.iter().enumerate().filter(|(_, link)| {
-            let (one, two) = link.ends;
-            self.selected.is_some_and(|peer| one == peer || two == peer)
+        let is_named = self.names.iter().any(|(at, label)| {
+            let link = &self.topology.links[self.layout.routes[*at].link];
+            label_columns(link, label).contains(&column) && label_rows(link, label).contains(&row)
         });
-        let links = links.map(|(index, _)| index).collect();
-        let is_named = self
-            .layout
-            .boxes(&self.topology, &links)
-            .iter()
-            .any(|(at, label)| {
-                let path = self.topology.links[self.layout.routes[*at].link].path;
-                label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
-            });
         let mut cards = self.layout.cards.iter();
         cards
             .find(|card| card.is_near_pane_corner((column, row)))
@@ -423,27 +469,32 @@ impl Scene {
         size: Size,
         placement: &mut Option<Placement>,
     ) -> Self {
-        let (width, height) = window(size, view.full);
+        let (width, height) = graph_window(size, view.full);
         let layout = Layout::placed(placement, &topology, width);
-        // The line that says what is not drawn is under the graph.
-        let hidden = layout.height + i32::from(layout.undrawn > 0) - height;
+        let selected = view.selected.and_then(|key| {
+            let mut peers = topology.peers.iter();
+            peers.position(|peer| peer.key == key)
+        });
+        // A graph that fits is in the middle. Only the nodes and the size decide where a card is:
+        // what is drawn only says how far the user can scroll.
+        let rest = ((layout.reserved - height) / 2).min(0);
+        let names = graph::names(&topology, &layout, selected);
+        let travel = (graph::rows(&topology, &layout, &names) - height - rest).max(0);
+        // The hint, or the note on the links not drawn, can go 1 row past the channels.
+        let most = (layout.reserved + 1 - height - rest).max(0);
+        let scrolled = view.top.clamp(0, most);
         Self {
             switches: view.switches,
             notice: view.notice,
-            selected: view.selected.and_then(|key| {
-                let mut peers = topology.peers.iter();
-                peers.position(|peer| peer.key == key)
-            }),
-            offset: if hidden < 0 {
-                hidden / 2
-            } else {
-                view.top.clamp(0, hidden)
-            },
+            offset: rest + scrolled,
+            scrolled,
+            travel,
+            selected,
+            names,
             full: view.full,
             skipped: view.skipped,
             topology,
             layout,
-            hidden,
         }
     }
 
@@ -506,7 +557,9 @@ impl Scene {
             }
             Some(Kind::Log) => vec![log(topology, self.selected, self.full_room(size))],
         };
-        let hidden = self.hidden_entries(size).unwrap_or(self.hidden);
+        let hidden = self
+            .hidden_entries(size)
+            .unwrap_or_else(|| self.travel.max(self.scrolled));
         let is_full = self.full.is_some();
         let selected = match self.selected {
             None => Selected::Nothing,
@@ -537,7 +590,7 @@ impl Scene {
         };
         let graph = View::div(
             props,
-            graph::canvas(&self.topology, &self.layout, self.selected),
+            graph::canvas(&self.topology, &self.layout, (self.selected, &self.names)),
         );
         let title = gossip_pill(&self.topology, self.selected, width);
         panel(&title, None, BOX_PADDING, vec![graph])
@@ -586,12 +639,7 @@ fn screen(shown: Shown, size: Signal<Size>) -> ComponentBox {
                     switches,
                     notice,
                 };
-                let scene = Scene::new(
-                    topology,
-                    view,
-                    size.get(),
-                    &mut shown.placement.borrow_mut(),
-                );
+                let scene = shown.drawn_scene(topology, view, size.get());
                 yield Step::View(scene.view(size.get(), shown.tick.get()));
             }
         },
@@ -614,14 +662,16 @@ mod tests {
     use visage_tui::tui::width;
     use visage_tui::{Signal, Step};
 
-    use super::{Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window};
-    use crate::graph::PEER;
-    use crate::layout::{Card, Label, Layout, Route, label_columns};
+    use super::{
+        BOX_PADDING, Kind, PANEL, Scene, Shown, Viewpoint, WIDE, on_event, screen, window,
+    };
+    use crate::graph::{CHAT, PEER};
+    use crate::layout::{Card, Label, Layout, Route, label_columns, label_rows};
     use crate::mock::{self, Mock};
     use crate::pane::Pane;
     use crate::panels::{state_text, tasks_of};
     use crate::source::Source;
-    use crate::topology::{Event as LogEvent, Link, Path, Topology};
+    use crate::topology::{Computer, Event as LogEvent, Link, Path, Place, Topology};
 
     /// The screen of the mock at `step` of its story, with its first gossip.
     fn shown_at(step: i32) -> Shown {
@@ -653,6 +703,362 @@ mod tests {
     fn paint(shown: &Shown, size: Size) -> ScreenBuffer {
         let mut app = Runtime::terminal(screen(shown.clone(), Signal::new(size)));
         render_frame(&mut app, &mut LayoutState::new(), None, size).1
+    }
+
+    /// The rows of the graph in the frame, with no border.
+    fn graph_rows(shown: &Shown, size: Size) -> Vec<String> {
+        let first = 1 + usize::from(BOX_PADDING.top);
+        let count = usize::try_from(window(size, None).1).expect("the window has rows");
+        let rows = frame(shown, size).into_iter().skip(first).take(count);
+        rows.map(|row| row.trim_matches(['│', ' ']).to_owned())
+            .collect()
+    }
+
+    /// The last row of the drawing, as a window that holds all of it shows it.
+    fn last_drawn(shown: &Shown, width: i32) -> String {
+        let mut rows = graph_rows(shown, (width, 500)).into_iter();
+        rows.rfind(|row| !row.is_empty())
+            .expect("the graph draws something")
+    }
+
+    #[test]
+    fn the_end_of_a_scroll_shows_the_last_row_of_the_graph() {
+        let size = (80, 24);
+        let (_, height) = window(size, None);
+        // The last row of the graph in the window: the title and the padding are over the first.
+        let last = usize::try_from(1 + height).expect("the window has rows");
+        for peers in [3, 9] {
+            let shown = shown_at(50);
+            set_story(&shown, 50, peers);
+            shown.scroll(size, i32::MAX / 2);
+            let end = shown.view(size).0;
+            let row = &frame(&shown, size)[last];
+            assert!(
+                row.chars().any(|cell| !" │".contains(cell)),
+                "{peers} peers: {row:?}"
+            );
+            shown.scroll(size, -super::SCROLL);
+            assert_eq!(shown.view(size).0, end - super::SCROLL, "{peers} peers");
+
+            // A name can reach under the last line, and the scroll reaches its end.
+            for peer in 0..peers {
+                shown.set_selected(Some(peer));
+                shown.scroll(size, i32::MAX / 2);
+                let bottom = graph_rows(&shown, size).pop();
+                let drawn = last_drawn(&shown, size.0);
+                assert_eq!(bottom, Some(drawn), "{peers} peers, {peer}");
+            }
+        }
+    }
+
+    /// The screen row of each card, by its peer.
+    fn card_screen_rows(shown: &Shown, size: Size) -> BTreeMap<usize, i32> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter();
+        cards
+            .map(|card| (card.peer, card.top - scene.offset))
+            .collect()
+    }
+
+    /// The gossip as it is, and with each change of its links.
+    fn link_changes(all: &Topology) -> Vec<Topology> {
+        let mut changes = vec![all.clone()];
+        for lost in 0..all.links.len() {
+            let mut one_less = all.clone();
+            one_less.links.remove(lost);
+            changes.push(one_less);
+        }
+        let mut none = all.clone();
+        none.links.clear();
+        changes.push(none);
+        changes.push(all.clone());
+        changes
+    }
+
+    /// With each change of the links, with no peer and with each one selected, every card is on
+    /// its row of `still`.
+    fn assert_cards_stay(shown: &Shown, size: Size, still: &BTreeMap<usize, i32>, all: &Topology) {
+        for (change, changed) in link_changes(all).into_iter().enumerate() {
+            put(shown, changed);
+            for selected in std::iter::once(None).chain((0..still.len()).map(Some)) {
+                shown.set_selected(selected);
+                assert_eq!(
+                    card_screen_rows(shown, size),
+                    *still,
+                    "{size:?}, change {change}, {selected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_link_and_no_selection_moves_a_card_on_the_screen() {
+        for (peers, width) in (1..=9).flat_map(|peers| [(peers, 80), (peers, 160)]) {
+            let shown = shown_at(50);
+            let all = mock::at(50, peers);
+            set_story(&shown, 50, peers);
+            let tall = (width, 500);
+            let reserved = shown.scene(tall).layout.reserved;
+            let taken = tall.1 - window(tall, None).1;
+            for free in [-3, -1, 0, 1, 2, 3, 5, 9] {
+                let size = (width, reserved + taken + free);
+                put(&shown, all.clone());
+                shown.set_selected(None);
+                let still = card_screen_rows(&shown, size);
+                assert_cards_stay(&shown, size, &still, &all);
+                // In a window that holds the graph, a scroll still reaches the end of a name.
+                put(&shown, all.clone());
+                shown.set_selected(peers.checked_sub(1));
+                shown.scroll(size, i32::MAX / 2);
+                let drawn = last_drawn(&shown, width);
+                let rows = graph_rows(&shown, size);
+                assert!(rows.contains(&drawn), "{peers} peers, {size:?}: {rows:?}");
+                shown.top.set(0);
+            }
+        }
+    }
+
+    /// `all`, and `all` where every second agent only looks.
+    fn with_observers(all: Topology) -> [Topology; 2] {
+        let mut watched = all.clone();
+        for peer in watched.peers.iter_mut().skip(1).step_by(2) {
+            peer.is_observer = true;
+        }
+        [all, watched]
+    }
+
+    /// The orders in which `count` links come: as listed, the other way round, and every second
+    /// one before the others.
+    fn link_orders(count: usize) -> [Vec<usize>; 3] {
+        let listed: Vec<usize> = (0..count).collect();
+        let reversed = listed.iter().rev().copied().collect();
+        let (even, odd): (Vec<usize>, Vec<usize>) = listed.iter().partition(|link| *link % 2 == 0);
+        let split = [odd, even].concat();
+        [listed, reversed, split]
+    }
+
+    /// A screen that opens on `all` with the links in `here` only, and then gets the others one
+    /// by one in `order`. No card leaves its row.
+    fn assert_links_come_still(all: &Topology, here: &[usize], order: &[usize], size: Size) {
+        let with = |links: &[usize]| {
+            let mut topology = all.clone();
+            topology.links = links.iter().map(|link| all.links[*link]).collect();
+            topology
+        };
+        let mut here = here.to_vec();
+        let shown = Shown::new(with(&here), Mock::default());
+        let still = card_screen_rows(&shown, size);
+        for link in order {
+            if !here.contains(link) {
+                here.push(*link);
+                put(&shown, with(&here));
+                let now = card_screen_rows(&shown, size);
+                assert_eq!(now, still, "{size:?}, {here:?}");
+            }
+        }
+    }
+
+    /// The first screen has no link, or all links but one.
+    fn assert_no_first_link_moves_a_card(all: &Topology, width: i32) {
+        let listed: Vec<usize> = (0..all.links.len()).collect();
+        let shown = Shown::new(all.clone(), Mock::default());
+        let reserved = shown.scene((width, 500)).layout.reserved;
+        let taken = 500 - window((width, 500), None).1;
+        for free in [-1, 4] {
+            let size = (width, reserved + taken + free);
+            for order in link_orders(listed.len()) {
+                assert_links_come_still(all, &[], &order, size);
+            }
+            for lost in &listed {
+                let mut here = listed.clone();
+                here.retain(|link| link != lost);
+                assert_links_come_still(all, &here, &listed, size);
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_that_comes_for_the_first_time_moves_no_card() {
+        let gossips = (1..=9).flat_map(|peers| with_observers(mock::at(50, peers)));
+        for all in gossips {
+            for width in [80, 160] {
+                assert_no_first_link_moves_a_card(&all, width);
+            }
+        }
+    }
+
+    /// The row and the column of each nickname that the frame of the graph shows.
+    fn nicknames(shown: &Shown, size: Size) -> Vec<(usize, usize, String)> {
+        let first = 1 + usize::from(BOX_PADDING.top);
+        let count = usize::try_from(window(size, None).1).expect("the window has rows");
+        let rows = frame(shown, size).into_iter().enumerate();
+        let mut found = Vec::new();
+        for (row, line) in rows.skip(first).take(count) {
+            let starts = line.match_indices('<');
+            found.extend(starts.map(|(at, _)| {
+                let column = line[..at].chars().count();
+                let name = line[at..].split('>').next().unwrap_or_default();
+                (row, column, name.to_owned())
+            }));
+        }
+        found
+    }
+
+    /// A change of the gossip or of the view that brings and takes no node.
+    type Change = fn(&Shown, &Topology, Size);
+
+    fn changed(shown: &Shown, all: &Topology, change: fn(&mut Topology)) {
+        let mut topology = all.clone();
+        change(&mut topology);
+        put(shown, topology);
+    }
+
+    fn esc(shown: &Shown, size: Size) {
+        let key = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let flow = on_event(shown, &key, size);
+        assert_eq!(flow, ControlFlow::Continue(()), "the screen is still there");
+    }
+
+    const CHANGES: [(&str, Change); 7] = [
+        ("the names go", |shown, _, size| esc(shown, size)),
+        ("the links end", |shown, all, _| {
+            changed(shown, all, |topology| topology.links.clear());
+        }),
+        ("the last link ends", |shown, all, _| {
+            changed(shown, all, |topology| {
+                topology.links.truncate(topology.links.len() - 1);
+            });
+        }),
+        ("the tasks end", |shown, all, _| {
+            changed(shown, all, |topology| topology.tasks.clear());
+        }),
+        ("a place is not known", |shown, all, _| {
+            changed(shown, all, |topology| {
+                topology.links.iter_mut().for_each(|link| link.place = None);
+            });
+        }),
+        ("a path changes", |shown, all, _| {
+            changed(shown, all, |topology| {
+                let links = topology.links.iter_mut();
+                links.for_each(|link| link.path = Path::Multihop);
+            });
+        }),
+        (
+            "the graph fills the window and goes back",
+            |shown, _, size| {
+                shown.show_full(Some(Kind::Topology));
+                frame(shown, size);
+                shown.show_full(None);
+            },
+        ),
+    ];
+
+    /// At the end of a scroll, with `peer` selected, no change moves a nickname.
+    fn assert_the_end_stays(all: &Topology, peer: usize, size: Size) -> usize {
+        let mut seen = 0;
+        for (what, change) in CHANGES {
+            let shown = Shown::new(all.clone(), Mock::default());
+            shown.set_selected(Some(peer));
+            shown.scroll(size, i32::MAX / 2);
+            let still = nicknames(&shown, size);
+            seen += still.len();
+            change(&shown, all, size);
+            assert_eq!(nicknames(&shown, size), still, "{what}, {peer}, {size:?}");
+            // And back, as with a link that flaps.
+            put(&shown, all.clone());
+            assert_eq!(nicknames(&shown, size), still, "{what} and back, {peer}");
+        }
+        seen
+    }
+
+    /// [`assert_the_end_stays`] with each peer selected, and the nicknames that it saw.
+    fn assert_each_end_stays(all: &Topology, size: Size) -> usize {
+        let peers = 0..all.peers.len();
+        peers
+            .map(|peer| assert_the_end_stays(all, peer, size))
+            .sum()
+    }
+
+    #[test]
+    fn no_change_moves_a_card_at_the_end_of_a_scroll() {
+        let mut seen = 0;
+        for peers in [2, 3, 5, 9] {
+            let all = mock::at(50, peers);
+            for size in [(80, 24), (80, 33), (80, 40), (160, 24), (160, 40)] {
+                seen += assert_each_end_stays(&all, size);
+            }
+        }
+        assert!(seen > 0, "no end has a nickname to look at: {seen}");
+    }
+
+    /// The empty rows that a node leaves behind may stay until the user scrolls.
+    #[test]
+    fn a_node_that_leaves_or_a_new_size_brings_the_scroll_back_to_the_drawing() {
+        let size = (80, 24);
+        for peers in [5, 3, 2, 1] {
+            let shown = shown_at(50);
+            set_story(&shown, 50, 9);
+            shown.scroll(size, i32::MAX / 2);
+            frame(&shown, size);
+            set_story(&shown, 50, peers);
+            let bottom = graph_rows(&shown, size).pop();
+            let drawn = last_drawn(&shown, size.0);
+            assert_eq!(bottom, Some(drawn), "{peers} peers, no key pressed");
+        }
+        for height in [26, 33, 50, 70] {
+            let shown = shown_at(50);
+            shown.scroll(size, i32::MAX / 2);
+            frame(&shown, size);
+            let drawn = last_drawn(&shown, size.0);
+            let rows = graph_rows(&shown, (size.0, height));
+            assert!(rows.contains(&drawn), "height {height}: {rows:?}");
+            let written = shown.top.peek();
+            let scrolled = shown.view((size.0, height)).0;
+            assert_eq!(
+                written, scrolled,
+                "height {height}: the scroll is written back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scroll_after_a_node_leaves_shows_the_graph_at_once() {
+        let size = (80, 24);
+        let shown = shown_at(50);
+        set_story(&shown, 50, 9);
+        shown.scroll(size, i32::MAX / 2);
+        for peers in [5, 3, 2, 1] {
+            set_story(&shown, 50, peers);
+            shown.scroll(size, -super::SCROLL);
+            let rows = graph_rows(&shown, size);
+            assert!(rows.iter().any(|row| !row.is_empty()), "{peers}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_that_tab_selects_under_a_full_list_is_in_the_window_of_the_graph() {
+        let size = (80, 40);
+        let (_, height) = window(size, None);
+        for kind in [Kind::Tasks, Kind::Log] {
+            let shown = shown_at(50);
+            shown.show_full(Some(kind));
+            for _ in 0..9 {
+                shown.select_next(size, false);
+                shown.show_full(None);
+                let scene = shown.scene(size);
+                let card = scene.layout.cards.iter();
+                let card = card
+                    .filter(|card| Some(card.peer) == scene.selected)
+                    .map(|card| (card.top - scene.offset, card.height))
+                    .next();
+                let (top, rows) = card.expect("a selection outlives the list that hid its card");
+                assert!(
+                    top >= 0 && top + rows <= height,
+                    "{kind:?}: {top}+{rows} in {height}"
+                );
+                shown.show_full(Some(kind));
+            }
+        }
     }
 
     /// `cargo test -p agent-gossip-dash print -- --ignored --nocapture`
@@ -773,15 +1179,16 @@ mod tests {
         let with_one = boxes.iter().map(|(at, _)| layout.routes[*at].link);
         let with_one: BTreeSet<usize> = with_one.collect();
         assert_eq!(with_one, links, "a box for each link of {peer} at {width}");
-        let columns =
-            |at: usize, label| label_columns(topology.links[layout.routes[at].link].path, label);
+        let link = |at: usize| &topology.links[layout.routes[at].link];
+        let columns = |at, label| label_columns(link(at), label);
         for (at, label) in &boxes {
             let own = columns(*at, label);
             assert!(
                 own.start >= 0 && own.end <= width,
                 "a box that the window cuts: {label:?}"
             );
-            let rows = label.row - 1..label.row + 2;
+            let rows = label_rows(link(*at), label);
+            let rows = *rows.start()..rows.end() + 1;
             let card = layout.cards.iter().find(|card| {
                 let is_level = card.top < rows.end && rows.start < card.top + card.height;
                 is_level && card.left < own.end && own.start < card.left + card.width
@@ -789,7 +1196,8 @@ mod tests {
             assert!(card.is_none(), "{label:?} is on {card:?}");
             let other = boxes.iter().find(|(other, theirs)| {
                 let theirs_columns = columns(*other, theirs);
-                let is_level = (theirs.row - label.row).abs() < 3;
+                let their_rows = label_rows(link(*other), theirs);
+                let is_level = *their_rows.start() < rows.end && rows.start <= *their_rows.end();
                 other != at
                     && is_level
                     && theirs_columns.start < own.end
@@ -818,7 +1226,7 @@ mod tests {
 
     #[test]
     fn each_link_of_a_selected_peer_of_a_full_mesh_has_a_box() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         for size in 2..=9 {
             let mesh = full_mesh(size, false, &paths);
             for width in [60, 80, 120] {
@@ -834,7 +1242,7 @@ mod tests {
             let layout = Layout::new(&mesh, width);
             let boxes = layout.boxes(&mesh, &BTreeSet::from([0]));
             let label = boxes[0].1;
-            let columns = label_columns(Path::Relay, &label);
+            let columns = label_columns(&mesh.links[layout.routes[boxes[0].0].link], &label);
             assert_eq!(
                 label.column,
                 i32::midpoint(columns.start, columns.end),
@@ -905,8 +1313,9 @@ mod tests {
             });
             on_card
                 || boxes.iter().any(|(at, label)| {
-                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
-                    label_columns(path, label).contains(&column) && (row - label.row).abs() <= 1
+                    let link = &scene.topology.links[scene.layout.routes[*at].link];
+                    label_columns(link, label).contains(&column)
+                        && label_rows(link, label).contains(&row)
                 })
         };
         let routes = &scene.layout.routes;
@@ -928,7 +1337,7 @@ mod tests {
 
     #[test]
     fn a_line_of_the_selected_peer_has_no_stub_to_a_line_of_another() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         let meshes = (2..=9).map(|size| full_mesh(size, false, &paths));
         for topology in meshes.chain([mock::at(60, 9)]) {
             let peers = (0..topology.peers.len()).map(Some);
@@ -957,10 +1366,9 @@ mod tests {
         let boxes = layout.boxes(topology, &links).into_iter();
         let on_one = boxes.filter(|(at, label)| {
             let own = &layout.routes[*at];
-            let columns = label_columns(topology.links[own.link].path, label);
-            let is_on = |route: &&Route| {
-                (label.row - 1..=label.row + 1).any(|row| route.covers(&columns, row))
-            };
+            let columns = label_columns(&topology.links[own.link], label);
+            let rows = label_rows(&topology.links[own.link], label);
+            let is_on = |route: &&Route| rows.clone().any(|row| route.covers(&columns, row));
             lit.iter()
                 .any(|route| route.link != own.link && is_on(route))
         });
@@ -976,46 +1384,40 @@ mod tests {
 
     /// The links with no place off the other lines of their peer, on any part of their line: in
     /// most, two sideways lines are a row apart, and a box is 3 rows.
-    const NO_PLACE: [&str; 34] = [
+    const NO_PLACE: [&str; 28] = [
         "mesh 4@120 peer 3 link 5",
         "mesh 4@80 peer 3 link 5",
         "mesh 5@120 peer 4 link 9",
-        "mesh 5@80 peer 4 link 8",
-        "mesh 6@120 peer 5 link 14",
+        "mesh 6@120 peer 5 link 13",
         "mesh 6@60 peer 5 link 13",
         "mesh 6@60 peer 5 link 14",
         "mesh 6@80 peer 5 link 11",
-        "mesh 7@120 peer 3 link 15",
-        "mesh 7@120 peer 5 link 16",
-        "mesh 7@120 peer 5 link 18",
-        "mesh 7@120 peer 6 link 17",
+        "mesh 7@80 peer 5 link 13",
         "mesh 7@80 peer 6 link 14",
         "mesh 7@80 peer 6 link 20",
+        "mesh 8@120 peer 6 link 16",
+        "mesh 8@120 peer 7 link 17",
         "mesh 8@120 peer 7 link 21",
-        "mesh 8@60 peer 5 link 19",
+        "mesh 8@120 peer 7 link 27",
         "mesh 8@60 peer 7 link 26",
         "mesh 8@60 peer 7 link 27",
-        "mesh 8@80 peer 6 link 16",
-        "mesh 8@80 peer 7 link 26",
+        "mesh 8@80 peer 5 link 15",
         "mesh 9@120 peer 6 link 18",
         "mesh 9@120 peer 8 link 25",
         "mesh 9@120 peer 8 link 35",
         "mesh 9@60 peer 5 link 22",
-        "mesh 9@60 peer 7 link 31",
         "mesh 9@60 peer 8 link 34",
+        "mesh 9@80 peer 5 link 17",
         "mesh 9@80 peer 6 link 18",
-        "mesh 9@80 peer 7 link 31",
+        "mesh 9@80 peer 8 link 32",
         "mock 20@120 peer 4 link 7",
-        "mock 20@80 peer 1 link 4",
         "mock 9@120 peer 4 link 7",
-        "mock 9@120 peer 7 link 10",
-        "mock 9@60 peer 4 link 7",
         "mock 9@80 peer 1 link 4",
     ];
 
     #[test]
     fn a_box_lies_on_another_line_of_the_selected_peer_only_with_no_other_place() {
-        let paths = [Path::Udp, Path::Relay, Path::UdpRelay, Path::Webrtc];
+        let paths = [Path::Udp, Path::Relay, Path::Multihop, Path::Webrtc];
         let meshes = (2..=9).map(|size| (format!("mesh {size}"), full_mesh(size, false, &paths)));
         let mocks = [3, 9, 20].map(|size| (format!("mock {size}"), mock::at(60, size)));
         let mut found = Vec::new();
@@ -1100,7 +1502,7 @@ mod tests {
             usize::try_from(at).expect("a cell")
         };
         let link = &scene.topology.links[route.link];
-        let columns = label_columns(link.path, &label);
+        let columns = label_columns(link, &label);
         let cells =
             |down: i32| buffer.chars[cell(columns.start, down)..cell(columns.end, down)].concat();
         let inner = usize::try_from(columns.end - columns.start - 2).expect("a name");
@@ -1118,14 +1520,16 @@ mod tests {
         };
         assert_eq!(cells(row - 1), border('╭', top, '╮'), "{route:?}");
         let name = link.path.label();
+        let texts = inner - 2;
         assert_eq!(
             cells(row),
-            format!("{left}\u{f0318} {name}{right}"),
+            format!("{left}\u{f0318} {name:<texts$}{right}"),
             "{route:?}"
         );
         let icon = cell(columns.start + 1, row);
         assert!(buffer.attrs[icon] & 2 != 0, "an icon is dim: {route:?}");
-        assert_eq!(cells(row + 1), border('╰', bottom, '╯'), "{route:?}");
+        let last_row = *label_rows(link, &label).end();
+        assert_eq!(cells(last_row), border('╰', bottom, '╯'), "{route:?}");
         // The end of a line has its color; a line that moves has dots of another.
         let (end, last) = route.points[route.points.len() - 1];
         let wanted = buffer.fg[cell(end, last)];
@@ -1289,7 +1693,7 @@ mod tests {
             click(&shown, (column, row), size);
             assert_eq!(selected_peer(&shown), Some(3), "{size:?}");
             // The gap at the right of the card.
-            click(&shown, (column + 16, row), size);
+            click(&shown, (column + 17, row), size);
             assert_eq!(
                 selected_peer(&shown),
                 None,
@@ -1449,8 +1853,8 @@ mod tests {
             let scene = Scene::new(Rc::new(topology), Viewpoint::default(), size, &mut None);
             for card in &scene.layout.cards {
                 let peer = &scene.topology.peers[card.peer];
-                let told = i32::from(peer.harness.is_some()) + i32::from(peer.model.is_some());
-                let row = usize::try_from(card.top + 2 + told - scene.offset + 2)
+                // Under the border, the nickname, the harness and the model.
+                let row = usize::try_from(card.top + 4 - scene.offset + 2)
                     .expect("the card is below the top of the window");
                 let text =
                     usize::try_from(card.width - 4).expect("a card is wider than its padding");
@@ -1770,7 +2174,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_has_one_empty_column_at_each_side_and_no_empty_row() {
+    fn a_card_has_one_empty_column_at_each_side() {
         let size = (120, 200);
         let mut topology = mock::at(60, 9);
         topology.peers[1].nickname = "a-nickname-that-is-too-long".to_owned();
@@ -1787,16 +2191,22 @@ mod tests {
         ));
         let buffer = render_frame(&mut app, &mut LayoutState::new(), None, size).1;
         for card in &scene.layout.cards {
-            assert_fits_its_text(&buffer, (size.0, scene.offset), card);
+            let touches = assert_fits_its_text(&buffer, (size.0, scene.offset), card);
+            // The nickname and the model that are too long for a card.
+            assert!(touches || ![1, 2].contains(&card.peer), "{card:?}");
         }
     }
 
-    fn assert_fits_its_text(buffer: &ScreenBuffer, (width, offset): (i32, i32), card: &Card) {
+    /// Whether a text of `card` fills all that the padding leaves.
+    fn assert_fits_its_text(
+        buffer: &ScreenBuffer,
+        (width, offset): (i32, i32),
+        card: &Card,
+    ) -> bool {
         let at = |row: i32, column: i32| {
             let at = (row - offset + 2) * width + column + 2;
             usize::try_from(at).expect("a cell")
         };
-        // The longest text fills all that the padding leaves.
         let mut touches = false;
         for row in card.top + 1..card.top + card.height - 1 {
             let is_empty = |column: i32| buffer.chars[at(row, column)].trim().is_empty();
@@ -1806,7 +2216,6 @@ mod tests {
             let ends = [card.left + 2, card.left + card.width - 3];
             touches |= ends.iter().all(|column| !is_empty(*column));
         }
-        assert!(touches, "{card:?}");
         // No empty row at the top or at the bottom.
         for row in [card.top + 1, card.top + card.height - 2] {
             let first = at(row, card.left + 1);
@@ -1815,6 +2224,7 @@ mod tests {
             let text = buffer.chars[first..last].concat();
             assert!(!text.trim().is_empty(), "{card:?} at {row}");
         }
+        touches
     }
 
     #[test]
@@ -1984,8 +2394,10 @@ mod tests {
             };
             let at = (card.top + row - offset + 2) * width + card.left + column + 2;
             let at = usize::try_from(at).expect("a cell");
+            // A row that waits for a harness or a model has no text to dim.
             let is_dim = buffer.attrs[at] & DIM != 0;
-            assert_eq!(is_dim, is_wanted, "{card:?} at {row}");
+            let is_blank = buffer.chars[at].trim().is_empty();
+            assert!(is_blank || is_dim == is_wanted, "{card:?} at {row}");
         }
     }
 
@@ -2284,6 +2696,58 @@ mod tests {
         shown.topology.set(Rc::new(topology));
     }
 
+    /// The story with all that can arrive late held back until `step` reaches `late`: the
+    /// harness, model, pane and computer of each agent, the role of another observer, its links
+    /// and its tasks.
+    fn arriving(step: i32, peers: usize, late: i32) -> Topology {
+        let mut topology = mock::at(step, peers);
+        if step < late {
+            for peer in topology.peers.iter_mut().skip(1) {
+                peer.harness = None;
+                peer.model = None;
+                peer.pane = None;
+                peer.computer = None;
+            }
+            topology.links.clear();
+            topology.tasks.clear();
+        } else {
+            topology.peers[2].is_observer = true;
+        }
+        topology
+    }
+
+    /// The column, the row on the screen and the width of each card, by the key of its peer.
+    fn screen_places(shown: &Shown, size: Size) -> BTreeMap<String, (i32, i32, i32)> {
+        let scene = shown.scene(size);
+        let cards = scene.layout.cards.iter().map(|card| {
+            let place = (card.left, card.top - scene.offset, card.width);
+            (scene.topology.peers[card.peer].key.clone(), place)
+        });
+        cards.collect()
+    }
+
+    #[test]
+    fn only_a_node_or_a_new_size_moves_a_card() {
+        for size in [(80, 24), (80, 90), (160, 60)] {
+            for count in [3, 9] {
+                assert_still_in_the_story(size, count);
+            }
+        }
+    }
+
+    fn assert_still_in_the_story(size: Size, count: usize) {
+        let shown = Shown::new(arriving(0, count, 30), Mock::default());
+        let mut still = BTreeMap::new();
+        for step in 0..mock::LENGTH {
+            put(&shown, arriving(step, count, 30));
+            let now = screen_places(&shown, size);
+            // One picture for each set of peers.
+            let peers: Vec<String> = now.keys().cloned().collect();
+            let before = still.entry(peers).or_insert_with(|| now.clone());
+            assert_eq!(&now, before, "{count} at {size:?}, step {step}");
+        }
+    }
+
     #[test]
     fn no_card_moves_while_the_same_peers_are_there() {
         let size = (150, 60);
@@ -2327,6 +2791,7 @@ mod tests {
             meshed.links.push(Link {
                 ends,
                 path: Path::Relay,
+                place: None,
                 sender: None,
             });
         }
@@ -2349,6 +2814,182 @@ mod tests {
         shown.set_selected(Some(3));
         shown.show_full(Some(Kind::Tasks));
         assert_eq!(places(&shown, size), kept, "another box fills the window");
+    }
+
+    const KINDS: [(Computer, char); 5] = [
+        (Computer::Laptop, '\u{f0322}'),
+        (Computer::Desktop, '\u{f01c4}'),
+        (Computer::Mini, '\u{f099f}'),
+        (Computer::Tower, '\u{f01c5}'),
+        (Computer::Server, '\u{f048b}'),
+    ];
+    /// Of the second line of a box, whatever the place.
+    const REACH: char = '\u{f0352}';
+
+    /// The mock with peer 1 selected, each link a `udp` one of `place`, and each computer of
+    /// `kind`.
+    fn drawn_with(place: Option<Place>, kind: Option<Computer>) -> Shown {
+        let shown = shown_at(60);
+        let mut topology = mock::at(60, 9);
+        for link in &mut topology.links {
+            link.path = Path::Udp;
+            link.place = place;
+        }
+        for peer in &mut topology.peers {
+            peer.computer = kind;
+        }
+        put(&shown, topology);
+        shown.set_selected(Some(1));
+        shown
+    }
+
+    /// The rows of the first box that names a `udp` link, from its top to its bottom, cut to its
+    /// columns.
+    fn udp_box(shown: &Shown) -> Vec<String> {
+        let chars_of = |row: &String| -> Vec<char> { row.chars().collect() };
+        let screen_rows = frame(shown, (150, 60));
+        let rows: Vec<Vec<char>> = screen_rows.iter().map(chars_of).collect();
+        let name: Vec<char> = "\u{f0318} udp".chars().collect();
+        let column_in = |cells: &Vec<char>| cells.windows(name.len()).position(|part| part == name);
+        let mut named = rows.iter().enumerate();
+        let (row, column) = named
+            .find_map(|(row, cells)| Some((row, column_in(cells)?)))
+            .expect("the selected peer has a link with a box");
+        let left = column - 1;
+        let top = &rows[row - 1];
+        let right = (column..top.len())
+            .find(|&at| top[at] == '╮')
+            .expect("no line goes through the corner that closes the top");
+        let cut = |cells: &Vec<char>| -> String {
+            let part = cells.iter().skip(left).take(right - left + 1);
+            part.collect()
+        };
+        let mut lines = vec![cut(top)];
+        for cells in &rows[row..] {
+            let line = cut(cells);
+            let is_bottom = line.starts_with('╰');
+            lines.push(line);
+            if is_bottom {
+                break;
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_link_with_a_place_has_a_box_of_4_rows_that_names_it() {
+        let places = [
+            (Place::Local, "local"),
+            (Place::Network, "network"),
+            (Place::Internet, "internet"),
+        ];
+        let kinds = KINDS.iter().map(|&(kind, _)| Some(kind)).chain([None]);
+        for kind in kinds {
+            for (place, word) in places {
+                let lines = udp_box(&drawn_with(Some(place), kind));
+                assert_eq!(lines.len(), 4, "{word} {kind:?}: {lines:#?}");
+                let told = format!("{REACH} {word}");
+                assert!(lines[2].contains(&told), "{told}: {lines:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_with_no_place_has_a_box_of_3_rows() {
+        let lines = udp_box(&drawn_with(None, Some(Computer::Mini)));
+        assert_eq!(lines.len(), 3, "no row is kept for a place: {lines:#?}");
+    }
+
+    #[test]
+    fn a_card_shows_the_icon_of_a_known_computer_and_an_observer_shows_none() {
+        let size = (150, 60);
+        let icons_of = |shown: &Shown, peer: usize| -> Vec<char> {
+            let card = card_of(shown, size, peer);
+            let cell = |value: i32| usize::try_from(value).expect("a card is on the screen");
+            let screen_rows = frame(shown, size);
+            // The border and the padding are over the first row of the window.
+            let top = card.top - shown.scene(size).offset + 1 + i32::from(BOX_PADDING.top);
+            let card_rows = &screen_rows[cell(top)..cell(top + card.height)];
+            let inside = card_rows.iter().flat_map(|row| {
+                let cells = row.chars().skip(cell(card.left));
+                cells.take(cell(card.width))
+            });
+            let known = |found: &char| KINDS.iter().any(|(_, icon)| icon == found);
+            inside.filter(known).collect()
+        };
+        for (kind, icon) in KINDS {
+            let shown = drawn_with(None, Some(kind));
+            assert_eq!(icons_of(&shown, 1), [icon], "{kind:?}");
+            assert_eq!(
+                icons_of(&shown, 0),
+                [],
+                "an observer only looks: where it runs says nothing of the gossip"
+            );
+        }
+        assert_eq!(
+            icons_of(&drawn_with(None, None), 1),
+            [],
+            "an unknown kind takes no cell of a card"
+        );
+    }
+
+    #[test]
+    fn the_title_has_the_icon_of_the_visibility_on_every_computer() {
+        let cases = [
+            (Some(Place::Local), '\u{f0379}'),
+            (Some(Place::Network), '\u{f0317}'),
+            (Some(Place::Internet), '\u{f01e7}'),
+            (None, CHAT),
+        ];
+        let kinds = KINDS.iter().map(|&(kind, _)| Some(kind)).chain([None]);
+        for kind in kinds {
+            for (visibility, icon) in cases {
+                let shown = drawn_with(None, kind);
+                let mut topology = (*shown.topology.get()).clone();
+                topology.visibility = visibility;
+                put(&shown, topology);
+                let title = frame(&shown, (150, 60)).swap_remove(0);
+                let wanted = format!("{icon} #misty-harbor");
+                assert!(title.contains(&wanted), "{visibility:?} {kind:?}: {title}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_place_redraws_the_box_and_moves_no_card() {
+        let size = (150, 60);
+        let shown = shown_at(60);
+        let base = mock::at(60, 9);
+        shown.set_selected(Some(1));
+        let mut seen = Vec::new();
+        for place in [None, Some(Place::Local), Some(Place::Internet)] {
+            let mut topology = base.clone();
+            for link in &mut topology.links {
+                link.place = place;
+            }
+            put(&shown, topology);
+            seen.push((places(&shown, size), frame(&shown, size)));
+        }
+        let drawn = |word: &str| -> Vec<bool> {
+            let has_word = |rows: &[String]| rows.iter().any(|row| row.contains(word));
+            seen.iter().map(|(_, rows)| has_word(rows)).collect()
+        };
+        assert_eq!(
+            drawn("local│"),
+            [false, true, false],
+            "the box is drawn again, with what holds now"
+        );
+        assert_eq!(
+            drawn("internet│"),
+            [false, false, true],
+            "and nothing of the place before stays"
+        );
+        for (cards, _) in &seen {
+            assert_eq!(
+                cards, &seen[0].0,
+                "the room of a box is there from the start"
+            );
+        }
     }
 
     #[test]
@@ -2444,7 +3085,7 @@ mod tests {
     }
 
     #[test]
-    fn the_harness_that_comes_late_is_read_and_a_later_change_is_cut() {
+    fn a_harness_or_a_model_that_comes_late_is_read_and_moves_nothing() {
         let size = (150, 60);
         let shown = shown_at(60);
         let mut early = mock::at(60, 3);
@@ -2457,11 +3098,12 @@ mod tests {
         let mut told = mock::at(60, 3);
         told.peers[1].model = Some("a model with a long name".to_owned());
         put(&shown, told.clone());
-        let after = places(&shown, size);
-        assert_ne!(after, before, "the card of the first arrival grows");
-        told.peers[1].model = Some("x".to_owned());
-        put(&shown, told);
-        assert_eq!(places(&shown, size), after, "a later change moves nothing");
+        assert_eq!(places(&shown, size), before, "its card had the room");
+        let drawn = frame(&shown, size).join("\n");
+        assert!(
+            drawn.contains("a model with"),
+            "a room that stays empty would hide the late detail: {drawn}"
+        );
     }
 
     /// A source that keeps what the screen asks to see, and fails as a test says.
@@ -2593,10 +3235,11 @@ mod tests {
                 };
                 scene.layout.cards = vec![card.clone()];
                 let cell = (left + 19, top - 1);
-                let boxes = scene.layout.boxes(&scene.topology, &links);
-                let is_named = boxes.iter().any(|(at, label)| {
-                    let path = scene.topology.links[scene.layout.routes[*at].link].path;
-                    label_columns(path, label).contains(&cell.0) && (cell.1 - label.row).abs() <= 1
+                scene.names = scene.layout.boxes(&scene.topology, &links);
+                let is_named = scene.names.iter().any(|(at, label)| {
+                    let link = &scene.topology.links[scene.layout.routes[*at].link];
+                    label_columns(link, label).contains(&cell.0)
+                        && label_rows(link, label).contains(&cell.1)
                 });
                 is_named.then_some(card)
             })
@@ -2608,6 +3251,7 @@ mod tests {
             "a drawn name is no free cell"
         );
         scene.selected = None;
+        scene.names.clear();
         assert_eq!(
             scene.card_for_pane((column, row)),
             Some(&below),
@@ -2841,7 +3485,27 @@ mod tests {
     }
 
     #[test]
-    fn a_card_has_a_row_for_what_its_peer_tells_and_no_dash() {
+    fn the_cards_of_the_mock_show_their_harness_and_model_whole() {
+        let size = (150, 200);
+        let shown = shown_at(60);
+        let told = shown.scene(size).topology;
+        let told = told.peers.iter().filter_map(|peer| peer.model.as_deref());
+        let models: Vec<&str> = told.collect();
+        assert!(
+            models.contains(&"Claude Sonnet 5.6"),
+            "a screen with no maker in the gossip proves nothing: {models:?}"
+        );
+        let drawn = frame(&shown, size).join("\n");
+        for whole in ["Claude Code", "Sonnet 5.6", "Opus 5.6", "Haiku 5.5"] {
+            assert!(drawn.contains(whole), "{whole}: {drawn}");
+        }
+        for model in ["Claude Sonnet", "Claude Opus", "Claude Haiku"] {
+            assert!(!drawn.contains(model), "{model}: {drawn}");
+        }
+    }
+
+    #[test]
+    fn a_card_keeps_a_row_for_a_harness_and_a_model_with_no_dash() {
         let size = (150, 200);
         let mut topology = mixed();
         // A ping of its own, so that a dash can only stand for a harness or a model.
@@ -2854,16 +3518,14 @@ mod tests {
         for icon in ["\u{f018d} –", "\u{f01a7} –"] {
             assert!(
                 !drawn.contains(icon),
-                "nothing to say takes no row: {drawn}"
+                "nothing to say leaves the row empty: {drawn}"
             );
         }
         for width in [60, 80, 120, 200] {
             let layout = Layout::new(&topology, width);
             for card in layout.cards.iter().filter(|card| card.peer != 0) {
-                let peer = &topology.peers[card.peer];
-                let told = i32::from(peer.harness.is_some()) + i32::from(peer.model.is_some());
-                // The borders, the nickname and the ping.
-                assert_eq!(card.height, 4 + told, "{card:?}");
+                // The borders, the nickname, the harness, the model and the ping.
+                assert_eq!(card.height, 6, "{card:?}");
             }
             for route in &layout.routes {
                 let last = route.points[route.points.len() - 1];
@@ -2886,10 +3548,13 @@ mod tests {
         for peer in &mut bare.peers {
             peer.harness = None;
         }
-        // Another first arrival lays out again, and the room of the harness stays.
         bare.peers[1].model = None;
         put(&shown, bare);
-        assert_eq!(places(&shown, size), before, "what was told keeps its room");
+        assert_eq!(
+            places(&shown, size),
+            before,
+            "an empty room is as large as a full one"
+        );
         put(&shown, told);
         assert_eq!(places(&shown, size), before, "it is no news");
     }
@@ -2910,6 +3575,7 @@ mod tests {
             .map(|(ends, path)| Link {
                 ends,
                 path: *path,
+                place: None,
                 sender: None,
             })
             .collect();
@@ -3030,7 +3696,7 @@ mod tests {
 
     #[test]
     fn a_full_mesh_is_drawn_whole() {
-        for path in [Path::Udp, Path::Relay, Path::Webrtc, Path::UdpRelay] {
+        for path in [Path::Udp, Path::Relay, Path::Webrtc, Path::Multihop] {
             assert_eq!(undrawn_meshes(&[path]), [], "{path:?}");
         }
     }
@@ -3038,7 +3704,7 @@ mod tests {
     #[test]
     fn a_full_mesh_of_several_paths_is_drawn_whole() {
         assert_eq!(
-            undrawn_meshes(&[Path::Udp, Path::Relay, Path::UdpRelay]),
+            undrawn_meshes(&[Path::Udp, Path::Relay, Path::Multihop]),
             [],
             "each path of a peer has its own line"
         );

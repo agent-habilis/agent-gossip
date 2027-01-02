@@ -64,6 +64,7 @@ pub use self::output_event::{
 /// The A2A data model and the gossip binding that carries it.
 pub mod a2a;
 pub(crate) mod cli;
+mod computer_kind;
 pub(crate) mod emission;
 mod host_name;
 mod live_task;
@@ -117,4 +118,5 @@ mod register_client_identity;
 mod run_cli;
 mod runtime_base;
 mod version;
+mod visibility;
 pub use self::cli_error::CliError;
