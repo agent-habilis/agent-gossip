@@ -420,7 +420,7 @@ impl World {
             }
             Act::Approve => {
                 let approval = self.legs[leg].left;
-                let newer = self.legs.iter().any(|other| {
+                let newer: bool = self.legs.iter().any(|other| {
                     other.act == Act::Result
                         && other.left > 0
                         && !(other.failed.is_some() && other.arrived.is_none())
