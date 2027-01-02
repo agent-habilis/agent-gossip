@@ -1,13 +1,22 @@
 import { join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// An answer to a path no page can have.
+function refuse(req: Request, status: 400 | 404, path: string): Response {
+  console.log(`${status} ${req.method} ${path}`)
+  return new Response(status === 400 ? 'Bad Request' : 'Not Found', {
+    headers: { 'Cache-Control': NO_STORE },
+    status,
+  })
+}
+
 /** A path built from disk, made safe to put in a Location header. */
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
 // The document root, and deliberately not the directory this file sits in:
 // everything reachable over HTTP is exported into out/, so server.ts, the
-// webapp sources, package.json and .env all stay outside it and the guard below
-// turns them into a 403.
+// webapp sources, package.json and .env all stay outside it: a decoded `..`
+// segment is refused before it is joined, and the joined path is checked again.
 //
 // out/ is produced by `bun run build`: the Next static export, which already
 // carries public/ — media, icons and the bundled webapp — inside it. It is
@@ -20,6 +29,9 @@ const PORT = Number(process.env['PORT']) || 3000
 const CHANGELOG_PATHS = new Set(['/docs/changelog', '/docs/changelog/index.html'])
 const RELEASES = 'https://github.com/agent-habilis/agent-gossip/releases'
 
+const LEGACY_OG = '/og.png'
+const OG = '/og-v2.png'
+
 const RANGE = /^bytes=(\d*)-(\d*)$/
 
 // Content-addressed or content-stable and referenced by name.
@@ -27,9 +39,12 @@ const CACHE_IMMUTABLE = 'public, max-age=31536000, immutable'
 // These URLs survive a deploy with new content behind them, and nothing purges
 // the edge after one, so Cloudflare gets the same minute as a browser.
 const CACHE_REVALIDATE = 'public, max-age=60, s-maxage=60'
-// A miss is the one answer a shared cache must not hold: the file it is missing
-// is usually one a deploy is about to add.
-const CACHE_MISS = 'public, max-age=60'
+// The redirect to GitHub is the one answer that is not a page of this site, and
+// it does not change with a deploy.
+const CACHE_REDIRECT = 'public, max-age=3600'
+// Every 4xx: a miss is usually a file the next deploy adds, and a shared cache
+// that held one would also let any client fill it with invented paths.
+const NO_STORE = 'no-store'
 
 // Only what provably changes name with its content. The webapp's own entry is
 // unhashed so the route can link it by name, so it revalidates like any page;
@@ -49,7 +64,7 @@ function cachePolicy(pathname: string): string {
 function ranged(file: Bun.BunFile, header: string, cacheControl: string): Response {
   const size = file.size
   const match = RANGE.exec(header.trim())
-  if (!match) return new Response('Range Not Satisfiable', { status: 416 })
+  if (!match) return new Response('Range Not Satisfiable', { headers: { 'Cache-Control': NO_STORE }, status: 416 })
 
   const [, rawStart = '', rawEnd = ''] = match
   // `bytes=-500` means the last 500 bytes, not "from 0 to 500".
@@ -59,7 +74,7 @@ function ranged(file: Bun.BunFile, header: string, cacheControl: string): Respon
   if (!(start >= 0 && end < size && start <= end)) {
     return new Response('Range Not Satisfiable', {
       status: 416,
-      headers: { 'Content-Range': `bytes */${size}` },
+      headers: { 'Cache-Control': NO_STORE, 'Content-Range': `bytes */${size}` },
     })
   }
 
@@ -81,28 +96,34 @@ Bun.serve({
   port: PORT,
   async fetch(req: Request): Promise<Response> {
     const raw = new URL(req.url).pathname
+    // The edge leaves %2f and %5c alone, and decoding them would serve one file
+    // under a second cache key (`/docs/x%2findex.html`). No page is named with
+    // either, so the encoded form is never a page.
+    if (/%2f|%5c/i.test(raw)) return refuse(req, 404, raw)
     let pathname: string
     try {
       // Throws on malformed percent-encoding (`/%E0%A4%A`). Unhandled, that is
       // a 500 and a stack trace for anything a scanner cares to send.
       pathname = decodeURIComponent(raw)
     } catch {
-      console.log(`400 ${req.method} ${raw}`)
-      return new Response('Bad Request', { status: 400 })
+      return refuse(req, 400, raw)
     }
     // A NUL cannot appear in a path on disk, and node's path functions silently
     // accept it.
-    if (pathname.includes('\0')) {
-      console.log(`400 ${req.method} ${raw}`)
-      return new Response('Bad Request', { status: 400 })
+    if (pathname.includes('\0')) return refuse(req, 400, raw)
+    // Every URL the export writes is plain segments, so an empty or dot segment
+    // is never a page. Encoded separators are refused above, and Bun folds a
+    // literal or %2e dot segment before this code sees the URL, so this is the
+    // check that stays if either of those ever changes.
+    if (pathname.includes('//') || pathname.split('/').some((segment) => segment === '.' || segment === '..')) {
+      return refuse(req, 404, raw)
     }
     if (pathname.endsWith('/')) pathname += 'index.html'
 
     const filePath = normalize(join(ROOT, pathname))
-    if (!filePath.startsWith(ROOT)) {
-      console.log(`403 ${req.method} ${pathname}`)
-      return new Response('Forbidden', { status: 403 })
-    }
+    // Unreachable while the segment check above holds. It stays as the second
+    // line: the one thing that must never happen is a read outside the root.
+    if (!filePath.startsWith(ROOT)) return refuse(req, 404, raw)
 
     // The one path every branch below reads: derived from disk after
     // normalization, never echoed from the request. Three readers of three
@@ -110,9 +131,16 @@ Bun.serve({
     // as immutable and `/%5Cevil.com%2f..%2fdocs` redirect off-site.
     const canonical = `/${relative(ROOT, filePath)}`
 
+    // Pages deployed before the image was renamed link /og.png, and links
+    // shared since keep pointing at it; a clean build has no such file.
+    if (canonical === LEGACY_OG) {
+      console.log(`301 ${req.method} ${canonical}`)
+      return new Response(null, { headers: { 'Cache-Control': CACHE_REVALIDATE, Location: OG }, status: 301 })
+    }
+
     if (CHANGELOG_PATHS.has(canonical)) {
       console.log(`308 ${req.method} ${canonical}`)
-      return new Response(null, { headers: { Location: RELEASES }, status: 308 })
+      return new Response(null, { headers: { 'Cache-Control': CACHE_REDIRECT, Location: RELEASES }, status: 308 })
     }
 
     const file = Bun.file(filePath)
@@ -128,7 +156,11 @@ Bun.serve({
           // backslash, which the URL standard reads as a slash, so
           // `/\evil.com/../docs/` resolves to `https://evil.com/docs/`.
           // Per-segment encoding also keeps CR and LF out of the header.
-          headers: { Location: `${encodePath(canonical)}/${new URL(req.url).search}` },
+          // The same policy as the page it points to: it changes when that does.
+          headers: {
+            'Cache-Control': CACHE_REVALIDATE,
+            Location: `${encodePath(canonical)}/${new URL(req.url).search}`,
+          },
           status: 308,
         })
       }
@@ -141,15 +173,11 @@ Bun.serve({
       const notFound = Bun.file(join(ROOT, '404.html'))
       if (await notFound.exists()) {
         return new Response(notFound, {
-          // CACHE_MISS, not the page policy, so a miss stays short even if pages
-          // are ever given a longer edge lifetime: a page requested once before
-          // the deploy that adds it would stay a 404 for that long, and any
-          // client could fill the edge with misses under invented paths.
-          headers: { 'Cache-Control': CACHE_MISS, 'Content-Type': 'text/html;charset=utf-8' },
+          headers: { 'Cache-Control': NO_STORE, 'Content-Type': 'text/html;charset=utf-8' },
           status: 404,
         })
       }
-      return new Response('Not Found', { headers: { 'Cache-Control': CACHE_MISS }, status: 404 })
+      return new Response('Not Found', { headers: { 'Cache-Control': NO_STORE }, status: 404 })
     }
 
     const cacheControl = cachePolicy(canonical)
