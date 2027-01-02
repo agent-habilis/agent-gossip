@@ -24,7 +24,7 @@ flowchart LR
 ## Boundaries
 
 - No communication with nodes outside the graph, except through `external`.
-- Graph management (`/graph-up`, `/graph-down`, `/node-invite`, `/node-down`)
+- Graph management (`graph_up`, `graph_down`, `graph_invite`, `graph_leave`)
   is permitted with any gossip peer.
 - No file changes outside the git branch of the graph.
 - Reading files outside the working tree is permitted. No file changes
