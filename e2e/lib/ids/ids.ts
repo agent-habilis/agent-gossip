@@ -6,7 +6,7 @@ export type SafeId = string & { readonly [brand]: "SafeId" };
 export type GossipId = string & { readonly [brand]: "GossipId" };
 
 const SAFE_ID = /^[a-z0-9-]{4,32}$/;
-const GOSSIP_ID = /^[A-Za-z0-9]{16,}$/;
+const GOSSIP_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{15,}$/;
 
 export function safeId(value: string): SafeId {
   if (!SAFE_ID.test(value) || value.startsWith("-") || value.endsWith("-")) {

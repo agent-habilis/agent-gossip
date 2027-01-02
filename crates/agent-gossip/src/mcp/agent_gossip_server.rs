@@ -142,7 +142,7 @@ impl AgentGossipServer {
         if nickname.is_some_and(|wanted| *wanted != daemon.nickname) {
             return Err(McpError::invalid_params(
                 format!(
-                    "already in gossip {} as `{}` — leave first to rejoin under a different nickname",
+                    "already in gossip `{}` as `{}` — leave first to rejoin under a different nickname",
                     daemon.mesh, daemon.nickname
                 ),
                 None,

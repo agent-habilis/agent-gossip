@@ -2,6 +2,8 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use habilis_network::util::{FileStem, mesh_runtime_dir};
+
 use super::base_check;
 use crate::runtime_base;
 
@@ -13,7 +15,8 @@ const ACQUIRE_RETRY_EVERY: Duration = Duration::from_millis(10);
 /// and `bell-check` through `discover`; and by `send` for `poll` and `a2a`.
 fn lock_path(base: &Path, mesh: &str, nickname: &str) -> Option<PathBuf> {
     base_check::trusted(base).ok()?;
-    Some(habilis_network::util::mesh_runtime_dir(base, mesh).join(format!("{nickname}.bell")))
+    let folder = mesh_runtime_dir(base, &FileStem::of_mesh(mesh));
+    Some(folder.join(format!("{}.bell", FileStem::of_nickname(nickname))))
 }
 
 /// Hold the bell lock for as long as the returned file lives. `None` when a
@@ -65,6 +68,8 @@ fn is_armed_in(base: &Path, mesh: &str, nickname: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use habilis_network::util::{FileStem, mesh_runtime_dir};
+
     use super::{acquire_in, is_armed_in};
     use crate::cli::base_check::fixtures::Bases;
 
@@ -72,7 +77,7 @@ mod tests {
     const NICKNAME: &str = "ringer";
 
     fn mesh_folder(base: &std::path::Path) -> std::path::PathBuf {
-        let folder = habilis_network::util::mesh_runtime_dir(base, MESH);
+        let folder = mesh_runtime_dir(base, &FileStem::of_mesh(MESH));
         std::fs::create_dir_all(&folder).expect("the base is writable");
         folder
     }

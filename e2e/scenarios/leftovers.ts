@@ -32,7 +32,7 @@ export const leftovers: Scenario = {
       await resetCluster(ctx);
     }
     ctx.results.table(["Stop by", "Processes left", "Files left", "Names", "Note"], rows);
-    ctx.results.line(`Checked ${SETTLE_MS / 1000} s after the stop, beside --state-file and in /tmp/agent-gossip-<uid>/<gossip prefix>/.`);
+    ctx.results.line(`Checked ${SETTLE_MS / 1000} s after the stop, beside --state-file and in /tmp/agent-gossip-<uid>/<gossip folder>/.`);
     ctx.results.line();
     return { pass, notes: rows.map((r) => `${r[0]}: ${r[1]} processes, ${r[2]} files`) };
   },

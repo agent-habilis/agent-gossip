@@ -216,8 +216,8 @@ mod tests {
         let error = Cli::try_parse_from(["agent-gossip", "join", &mistyped])
             .expect_err("a mistyped target is refused");
         assert!(
-            error.to_string().contains("invalid gossip hash"),
-            "a non-hash id is rejected with the hash error"
+            error.to_string().contains("invalid mesh id or invite"),
+            "a non-hash id is rejected with the error of the id"
         );
     }
 }

@@ -206,7 +206,8 @@ fn state_file_of(named: Option<&Path>, config: &EventLoopConfig) -> Option<PathB
         return Some(named.to_path_buf());
     }
     let mesh_dir = crate::ensure_mesh_runtime_dir(config.mesh_id().as_str()).ok()?;
-    Some(mesh_dir.join(format!("{}.state.json", config.author())))
+    let member = habilis_network::util::FileStem::of_nickname(config.author().as_str());
+    Some(mesh_dir.join(format!("{member}.state.json")))
 }
 
 #[cfg(test)]

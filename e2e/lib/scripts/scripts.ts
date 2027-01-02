@@ -211,7 +211,7 @@ export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", w
 }
 
 // Files a node leaves behind: <nick>.* beside its state file (lock files),
-// and <nick>.* in the runtime folder /tmp/agent-gossip-<uid>/<gossip prefix>/
+// and <nick>.* in the runtime folder /tmp/agent-gossip-<uid>/<gossip folder>/
 // (ipc socket, tracing log, and a <nick>.chunks folder). Every nick starts with the run id, so
 // one glob finds them all and nothing else.
 // The runtime folder of agent-gossip on the host: shared with every other
@@ -219,7 +219,7 @@ export function stopNode(runId: SafeId, nick: SafeId, signal: "TERM" | "KILL", w
 const RUNTIME_DIRS = BASE;
 
 // A name of one run: `<nick>.*` in a mesh folder (socket, log, chunks), and
-// `<mesh prefix>-<nick>.lock` in locks/, the daemon registry. The engine
+// `<gossip folder>-<nick>.lock` in locks/, the daemon registry. The engine
 // keeps a registry file after its daemon ends, until the runtime folder goes.
 const namedFor = (glob: string) => `\\( -name ${q(`${glob}*`)} -o -name ${q(`*-${glob}*`)} \\)`;
 

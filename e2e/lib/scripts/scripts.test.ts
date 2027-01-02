@@ -124,7 +124,7 @@ describe("startWarden", () => {
 });
 
 describe("runtime folder names", () => {
-  test("cleanup also matches the daemon registry, <mesh prefix>-<nick>.lock", () => {
+  test("cleanup also matches the daemon registry, <gossip folder>-<nick>.lock", () => {
     const s = S.cleanupRun(run, FOUND);
     expect(s).toContain(`\\( -name '${run}-*' -o -name '*-${run}-*' \\)`);
   });

@@ -280,7 +280,7 @@ impl DaemonBridge {
         let mut unconfirmed = Vec::new();
         for (daemon, stopped) in futures_util::future::join_all(stops).await {
             if !stopped {
-                unconfirmed.push(format!("{} (pid {})", daemon.gossip, daemon.process.pid));
+                unconfirmed.push(format!("`{}` (pid {})", daemon.gossip, daemon.process.pid));
             }
         }
         // As the CLI `leave` does: a daemon killed before this leave left its files behind.
@@ -318,7 +318,7 @@ pub(crate) async fn send_ipc(
         Ok(sent) => sent.map_err(|error| McpError::internal_error(error.to_string(), None)),
         Err(_) => Err(McpError::internal_error(
             format!(
-                "the daemon of gossip {} did not answer in {} s",
+                "the daemon of gossip `{}` did not answer in {} s",
                 daemon.mesh,
                 limit.as_secs()
             ),
@@ -458,7 +458,7 @@ fn owned_daemons() -> Result<Vec<OwnedDaemon>, McpError> {
 fn unresponsive_error(daemon: &OwnedDaemon) -> McpError {
     McpError::internal_error(
         format!(
-            "this session is in gossip {} as `{}`, but its daemon (pid {}) does not answer: call again in a few seconds. If it stays so, call leave_gossip, and if that does not confirm the stop, tell the user to end that process",
+            "this session is in gossip `{}` as `{}`, but its daemon (pid {}) does not answer: call again in a few seconds. If it stays so, call leave_gossip, and if that does not confirm the stop, tell the user to end that process",
             daemon.gossip, daemon.nickname, daemon.process.pid
         ),
         None,

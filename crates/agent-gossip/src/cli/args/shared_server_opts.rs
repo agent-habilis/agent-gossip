@@ -43,7 +43,7 @@ pub(crate) struct SharedServerOpts {
     /// JSON file on every peer-set change and a ~10s heartbeat, and deletes it
     /// on clean shutdown — for external tools (e.g. a shell statusline) to
     /// render live count + liveness without IPC. Defaults to
-    /// `<runtime-base>/<mesh-prefix>/<nick>.state.json` (beside the socket +
+    /// `<runtime-base>/<gossip folder>/<nick>.state.json` (beside the socket +
     /// log); pass this to write elsewhere instead. `leave` and `session` find
     /// the daemon through its record in the registry, which names this file.
     /// If the daemon dies without cleaning up (SIGKILL, power loss), the stale

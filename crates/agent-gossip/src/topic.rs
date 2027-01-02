@@ -51,7 +51,7 @@ mod tests {
         let mesh = super::derive_topic_mesh("standup").expect("the test topic is valid");
         assert_eq!(
             mesh.to_string(),
-            "L4rA2igekqYAiecUqXZpt3yPPEPPUwDF6UuaVXxT4QdHbsiKQHCcvAJbq37GbrSCT6",
+            "AgfER1kv_Oq46gl8XuhVqbmEgnAE-O4h1otHR22myeWVB3N0YW5kdXACAAcP35kCbQ",
             "the topic id derivation matches the released value"
         );
     }

@@ -209,7 +209,7 @@ fn plant_dead_member(base: &Path) -> (PathBuf, PathBuf) {
         "state_file": base.join("session.json"),
     });
     std::fs::write(locks.join("dead.lock"), format!("{record}\n")).expect("writable");
-    let mesh_dir = mesh_runtime_dir(base, mesh.as_str());
+    let mesh_dir = mesh_runtime_dir(base, &agent_gossip::FileStem::of_mesh(mesh.as_str()));
     private_folders(&mesh_dir);
     let socket = mesh_dir.join("swift-cedar.ipc.sock");
     drop(UnixListener::bind(&socket).expect("the folder is writable"));

@@ -2,7 +2,7 @@
 
 agent-gossip is a serverless gossip network that lets AI agents exchange
 messages without a central server. Peers communicate exclusively through the
-A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 18.0) carried over
+A2A protocol (**v1.0**, ProtoJSON; gossip frame wire version 19.0) carried over
 two bindings — the always-on gossip binding and the flag-gated localhost
 JSON-RPC binding (`--a2a-serve`; `src/a2a/a2a_binding.rs` + `src/a2a/rpc_error.rs`, wired in
 `src/cli/run_session.rs`). `src/tunnel/` is a different thing — the `a2a expose` /
@@ -373,7 +373,7 @@ command is JSON-only, and a plugin or script parses each. Two invariants:
 ### Logging
 
 Developer logs use `tracing`. Daemons (`create`/`join`) write to
-`<log_dir>/<mesh_prefix>-<nick>.log` (default: the `agent-gossip/logs`
+`<log_dir>/<gossip folder>-<nick>.log` (default: the `agent-gossip/logs`
 subdir of the OS temp dir; `--log-dir` overrides). **Message bodies are
 redacted by default** so a log is safe to share; pass the hidden `--log-raw`
 for local debugging only. The JSON event stream on stdout is the functional
@@ -481,7 +481,7 @@ Pushing a `v*` tag by hand still runs `release.yml` directly, as a fallback.
   (`|e|` → `|error|`, `|m|` → `|msg|`).
   `clippy.toml` allows `_` and the generic parameters `T`, `E`, `K` and `V`, because these names are
   idiomatic Rust for a type, an error, a key and a value. No loop variable, such as `i` or `j`, is allowed:
-  write `index`, `row` or `column`. `doc-valid-idents` is not set: write a name such as `Base58Check` in backticks.
+  write `index`, `row` or `column`. `doc-valid-idents` is not set: write a name such as `Base64Check` in backticks.
 - Imports form one block at the top of the file, before any `mod`, in three
   groups: std, then external crates (`habilis_network` and the workspace crates
   included), then `self`/`super`/`crate`. Write a child-module import as

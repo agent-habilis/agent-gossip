@@ -1,17 +1,17 @@
-//! The a2a bridge ticket — a bare `Base58Check` token carrying everything a
+//! The a2a bridge ticket — a bare `Base64Check` token carrying everything a
 //! consumer needs to dial the exposer: the bearer secret, the mesh's discovery
 //! config, and the exposer's address. Payload layout: `secret(32) ‖ flags(1) ‖
 //! lookups ‖ address-json` (lookups is self-delimiting, so the address occupies
 //! the remainder). Bit 0 of the flags byte marks a password-protected ticket.
 //!
-//! Wire: bare `Base58Check`(`version ‖ kind ‖ payload`) with a `SHA256d`
+//! Wire: bare `Base64Check`(`version ‖ kind ‖ payload`) with a `SHA256d`
 //! checksum. The `kind` byte marks this as an *a2a bridge* ticket so a
 //! wrong-kind token (blob / invite) fails cleanly on decode.
 
 use anyhow::{Context, Result, bail};
 use habilis_network::iroh::EndpointAddr;
 use habilis_network::net::{endpoint_addr_from_json, endpoint_addr_to_json};
-use habilis_network::protocol::{LookupOpts, TicketSecret, base58check};
+use habilis_network::protocol::{LookupOpts, TicketSecret, base64check};
 use habilis_network::util::consts::MAX_MESSAGE_SIZE;
 
 use super::SECRET_LEN;
@@ -19,6 +19,10 @@ use super::SECRET_LEN;
 /// Framing version. Bumped only on a breaking framing change; an unknown
 /// version is rejected on decode.
 const VERSION: u8 = 1;
+const _: () = assert!(
+    VERSION < 4,
+    "a version below 4 starts its text with `A`: a text that starts with `-` reads as a flag"
+);
 
 /// Ticket-kind discriminant, framed after [`VERSION`]. Distinct from blob (`1`)
 /// and invite (`3`) tickets so a wrong-kind token is rejected on decode.
@@ -28,7 +32,7 @@ const KIND: u8 = 2;
 /// JSON is read.
 const MAX_TICKET_BYTES: usize = MAX_MESSAGE_SIZE;
 
-/// The most characters a ticket text can have: base58 expands a byte by about 1.37, so the
+/// The most characters a ticket text can have: Base64 writes 4 characters for 3 bytes, so the
 /// framed bytes of one frame (with their 4-byte checksum) fit in 1.4 times the cap.
 const MAX_TICKET_TEXT: usize = MAX_TICKET_BYTES * 14 / 10;
 
@@ -48,7 +52,7 @@ pub(crate) struct A2aTicket {
 }
 
 impl A2aTicket {
-    /// Encode as a bare base58 a2a bridge token.
+    /// Encode as a bare Base64 a2a bridge token.
     pub(crate) fn encode(&self) -> String {
         let mut payload = Vec::with_capacity(SECRET_LEN + 1 + 64);
         payload.extend_from_slice(self.secret.as_bytes());
@@ -61,20 +65,20 @@ impl A2aTicket {
         framed.push(VERSION);
         framed.push(KIND);
         framed.extend_from_slice(&payload);
-        base58check::encode(&framed)
+        base64check::encode(&framed)
     }
 
-    /// Decode a bare base58 a2a ticket.
+    /// Decode a bare Base64 a2a ticket.
     ///
     /// # Errors
-    /// Bad Base58/checksum, the wrong ticket kind, a bad version, or a
+    /// Bad Base64 or checksum, the wrong ticket kind, a bad version, or a
     /// malformed payload.
     pub(crate) fn decode(ticket: &str) -> Result<Self> {
         let text = ticket.trim();
         if text.len() > MAX_TICKET_TEXT {
             bail!("a2a ticket text is larger than one frame");
         }
-        let framed = base58check::decode(text, "a2a ticket")?;
+        let framed = base64check::decode(text, "a2a ticket")?;
         if framed.len() > MAX_TICKET_BYTES {
             bail!("a2a ticket is larger than one frame");
         }
@@ -112,10 +116,10 @@ mod tests {
     use habilis_network::net::endpoint_addr_to_json;
     use habilis_network::ops::blob;
     use habilis_network::ops::blob::{BlobDigest, BlobTicket};
-    use habilis_network::protocol::{LookupOpts, TicketSecret};
+    use habilis_network::protocol::{LookupOpts, TicketSecret, base64url};
 
     use super::{
-        A2aTicket, KIND, MAX_TICKET_BYTES, MAX_TICKET_TEXT, SECRET_LEN, VERSION, base58check,
+        A2aTicket, KIND, MAX_TICKET_BYTES, MAX_TICKET_TEXT, SECRET_LEN, VERSION, base64check,
     };
     use crate::tunnel::tests as fixtures;
 
@@ -129,13 +133,13 @@ mod tests {
         framed.push(0);
         LookupOpts::public_preset().encode_into(&mut framed);
         framed.extend_from_slice(&serde_json::to_vec(&value).expect("json serializes"));
-        base58check::encode(&framed)
+        base64check::encode(&framed)
     }
 
-    /// The densest frame of the cap, in base58, still fits the text cap.
+    /// The frame of the cap, in Base64, still fits the text cap.
     #[test]
     fn a_full_frame_fits_the_text_cap() {
-        let densest = bs58::encode(vec![0xffu8; MAX_TICKET_BYTES + 4]).into_string();
+        let densest = base64url::encode(vec![0xffu8; MAX_TICKET_BYTES + 4]);
         assert!(
             densest.len() <= MAX_TICKET_TEXT,
             "{} characters, the cap is {MAX_TICKET_TEXT}",
@@ -143,8 +147,8 @@ mod tests {
         );
     }
 
-    /// A text longer than a ticket can be is refused before its base58 decode, which is
-    /// quadratic: a long text must cost nothing to refuse.
+    /// A text longer than a ticket can be is refused before its decode: a long text must cost
+    /// nothing to refuse.
     #[test]
     fn a_text_past_the_cap_is_refused_before_decoding() {
         let text = "z".repeat(52_659);
@@ -226,7 +230,7 @@ mod tests {
 
     #[test]
     fn rejects_a_mesh_token() {
-        // A bare mesh id shares the base58 shape but frames a different
+        // A bare mesh id shares the Base64 shape but frames a different
         // payload, so it fails ticket decode on the checksum/kind check.
         let mesh = habilis_network::protocol::Mesh::try_new(
             habilis_network::protocol::Seed::new([1u8; 32]),
@@ -244,7 +248,7 @@ mod tests {
 
     #[test]
     fn rejects_a_cross_kind_ticket() {
-        // The blob ticket shares the bare-base58 shape but carries a different
+        // The blob ticket shares the bare Base64 shape but carries a different
         // kind byte, so it must not decode as an a2a ticket — and vice versa.
         let blob = BlobTicket::new(
             fixtures::sample_addr(3),
@@ -295,7 +299,7 @@ mod properties {
     use habilis_network::protocol::{LookupOpts, TicketSecret};
     use habilis_network_property::Property;
 
-    use super::{A2aTicket, KIND, VERSION, base58check};
+    use super::{A2aTicket, KIND, VERSION, base64check};
     use crate::property_input;
     use crate::tunnel::tests as fixtures;
 
@@ -329,14 +333,14 @@ mod properties {
             let _ = A2aTicket::decode(&property_input::near(input, &text)?);
 
             // A good checksum over damaged bytes reaches the parsers behind it.
-            let mut framed = base58check::decode(&text, "a2a ticket").expect("the text is whole");
+            let mut framed = base64check::decode(&text, "a2a ticket").expect("the text is whole");
             let place = input.int_in_range(0..=framed.len() - 1)?;
             framed[place] = input.arbitrary()?;
-            let _ = A2aTicket::decode(&base58check::encode(&framed));
+            let _ = A2aTicket::decode(&base64check::encode(&framed));
             let mut noise = vec![VERSION, KIND];
             let tail: Vec<u8> = habilis_network_property::collection(input, 0..=128, byte)?;
             noise.extend(tail);
-            let _ = A2aTicket::decode(&base58check::encode(&noise));
+            let _ = A2aTicket::decode(&base64check::encode(&noise));
             Ok(())
         });
     }

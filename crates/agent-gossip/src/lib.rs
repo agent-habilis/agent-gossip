@@ -40,11 +40,11 @@ pub use habilis_network::protocol::{
 };
 // Wire/runtime constants the external test + bench crates assert against; the
 // rest of `util::consts` stays engine-internal.
+pub use habilis_network::util::FileStem;
 pub use habilis_network::util::consts::{
     MAX_LOGICAL_BODY_BYTES, MAX_MESSAGE_SIZE, MAX_SHARD_TOTAL,
 };
 pub use habilis_network::util::logging::LogSink;
-pub use habilis_network::util::mesh_prefix;
 
 pub use self::a2a::surfaced_event::SurfacedEvent;
 pub use self::a2a::{TaskId, TaskState};

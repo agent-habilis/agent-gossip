@@ -1,10 +1,10 @@
 /**
- * Mesh ids, as `habilis-network-protocol` encodes them: base58check over
+ * Mesh ids, as `habilis-network-protocol` encodes them: Base64Check over
  *
  *   [1] version=2 [32] seed [1] name len [N] name [2] config len LE [..] config
  *
- * with a four-byte `SHA256(SHA256(payload))` tail. Bitcoin alphabet, no
- * prefix — a prefixed id is rejected engine-side too. The config starts with
+ * with a four-byte `SHA256(SHA256(payload))` tail. URL-safe Base64 alphabet, no
+ * padding and no prefix: a prefixed id is rejected engine-side too. The config starts with
  * the lookup flags (and a relay list when they say so), then one byte for the
  * transport policy: udp 0x01, webrtc 0x02, multihop 0x04, relay 0x08. A bit
  * above those is a build this decoder does not know, and the engine refuses
@@ -28,7 +28,7 @@
  * still looking green.
  */
 export const GOLDEN_MESH_ID =
-  'DqrLWcbLaiVzMV2mvqefxWxWmgLCYmGWAK5jCxeTgFqc6dk1MQrfiqayqqpWMQ'
+  'AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBHRlc3QCAAcPIKFyiw'
 
 const VERSION = 2
 const SEED_BYTES = 32
@@ -36,47 +36,20 @@ const KNOWN_TRANSPORT_BITS = 0x0f
 const LOOKUP_RELAY = 0b0100
 const LOOKUP_CUSTOM_RELAY = 0b1000
 
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-
-const INDEX: ReadonlyMap<string, number> = new Map(
-  [...ALPHABET].map((char, position) => [char, position]),
-)
-
 /** Smallest possible payload (empty name, empty config) plus the checksum. */
 const MIN_BYTES = 1 + SEED_BYTES + 1 + 2 + 4
 
-export function decodeBase58(text: string): Uint8Array<ArrayBuffer> | null {
-  if (text.length === 0) return null
+/** The bytes that `text` spells in URL-safe Base64 with no padding, or null. */
+export function decodeBase64Url(text: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(text) || text.length % 4 === 1) return null
 
-  // Little-endian scratch accumulator; reversed to big-endian at the end.
-  const bytes: number[] = []
-  for (const char of text) {
-    const value = INDEX.get(char)
-    if (value === undefined) return null
+  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'))
+  // The engine reads 1 spelling of a value, so a set unused bit in the last
+  // character is refused: `btoa` writes those bits as 0.
+  const spelling = btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  if (spelling !== text) return null
 
-    let carry = value
-    for (let index = 0; index < bytes.length; index += 1) {
-      carry += (bytes[index] ?? 0) * 58
-      bytes[index] = carry & 0xff
-      carry >>= 8
-    }
-    while (carry > 0) {
-      bytes.push(carry & 0xff)
-      carry >>= 8
-    }
-  }
-
-  // Positional arithmetic cannot represent a leading zero byte, so each leading
-  // '1' carries one and they are reattached by hand. Any zero the accumulator
-  // did produce at the top is dropped first — otherwise an all-'1' string, whose
-  // value is zero, ends up one byte longer than it should be.
-  while (bytes.length > 0 && bytes.at(-1) === 0) bytes.pop()
-  for (const char of text) {
-    if (char !== '1') break
-    bytes.push(0)
-  }
-
-  return new Uint8Array(bytes.reverse())
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0))
 }
 
 // `Uint8Array<ArrayBuffer>`, not the default `ArrayBufferLike`: `digest` will
@@ -129,7 +102,7 @@ function transportByte(config: Uint8Array): number | null {
 }
 
 export async function isMeshId(candidate: string): Promise<boolean> {
-  const raw = decodeBase58(candidate)
+  const raw = decodeBase64Url(candidate)
   if (!raw || raw.length < MIN_BYTES) return false
 
   const payload = raw.subarray(0, raw.length - 4)

@@ -162,7 +162,7 @@ Two features, both off by default and never in a release build: `bench`
 > gets none), and `AGENT_GOSSIP_RUNTIME_DIR` (absolute-path override for the
 > runtime base) are read from the environment.
 
-Daemon logs land in `<log_dir>/<mesh_prefix>-<nick>.log` (default: the
+Daemon logs land in `<log_dir>/<gossip folder>-<nick>.log` (default: the
 `agent-gossip/logs` subdir of the OS temp dir; `cargo task logs` prints the
 path). **Message bodies are redacted by default** so a log is safe to share.
 The JSON event stream on stdout is a separate path and is always raw.

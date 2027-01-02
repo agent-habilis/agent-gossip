@@ -181,9 +181,9 @@ Each run writes `results/<YYYY-MM-DD>-<scenario>-<HHMMSS>/`:
   Every run id and nickname must match `[a-z0-9-]{4,32}` before the suite
   builds a script.
 - A stopped daemon leaves files beside its `--state-file` (lock files), in
-  `/tmp/agent-gossip-<uid>/<gossip prefix>/` (socket, log, and a `.chunks`
+  `/tmp/agent-gossip-<uid>/<gossip folder>/` (socket, log, and a `.chunks`
   folder, also after a clean SIGTERM), and in `/tmp/agent-gossip-<uid>/locks/`
-  (`<gossip prefix>-<nick>.lock`, the daemon registry, which agent-gossip keeps
+  (`<gossip folder>-<nick>.lock`, the daemon registry, which agent-gossip keeps
   after the daemon ends). Each nickname starts with the run id, so the cleanup
   removes exactly the files of the run.
 - `/tmp/agent-gossip-<uid>` is shared with every other agent-gossip of the same

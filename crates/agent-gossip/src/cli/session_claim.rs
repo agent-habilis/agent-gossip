@@ -138,7 +138,7 @@ mod tests {
     use crate::process_ref::ProcessRef;
 
     /// A mesh id that the engine accepts, for the records that these tests write.
-    const MESH: &str = "3HUwLw2tgo15FvgqRBckue6iTFfSwuAXidiQuA6vrpoYZpSug11nR6g5rzaEsLjyLnD2wctm";
+    const MESH: &str = "AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBHRlc3QCAAcPIKFyiw";
 
     fn scratch(name: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!("claim-{name}-{}", std::process::id()));

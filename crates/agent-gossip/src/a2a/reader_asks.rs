@@ -15,20 +15,17 @@ use crate::a2a::rpc_error::PeerRef;
 use crate::a2a::served::READER_GET;
 use crate::a2a::tuning::POLL_WAITERS_CAP;
 
-const KIND_ORDER: [&str; 5] = ["ip", "webrtc", "multihop", "custom", "relay"];
+const KIND_ORDER: [&str; 5] = ["udp", "webrtc", "multihop", "custom", "relay"];
 
 // Built from the *active* addresses, not the one iroh selected: `remote_info`
 // cannot say which is selected, so a pair with both a direct path and the
-// relay live reads `ip+relay` rather than a guess.
+// relay live reads `udp+relay` rather than a guess.
 /// The `path` label of a `peers` row: the engine's selected path wins whenever it is known, so a
-/// link that stays on `ip` keeps the `ip` label even if `remote_info`'s active address list drops
-/// the IP address and lists only the relay. Falls back to active addresses when the engine has no
+/// link that stays on `udp` keeps the `udp` label even if `remote_info`'s active address list drops
+/// the udp address and lists only the relay. Falls back to active addresses when the engine has no
 /// selected-path reading yet.
-pub(crate) fn peer_row_path(selected: PathLabel, active: &[TransportAddr]) -> String {
-    if selected != PathLabel::Unknown {
-        return selected.as_str().to_owned();
-    }
-    path_label(active)
+pub(crate) fn peer_row_path(selected: Option<PathLabel>, active: &[TransportAddr]) -> String {
+    selected.map_or_else(|| path_label(active), |path| path.as_str().to_owned())
 }
 
 pub(crate) fn path_label(active: &[TransportAddr]) -> String {
@@ -44,7 +41,7 @@ pub(crate) fn path_label(active: &[TransportAddr]) -> String {
 
 fn kind_of(address: &TransportAddr) -> Option<&'static str> {
     match address {
-        TransportAddr::Ip(_) => Some("ip"),
+        TransportAddr::Ip(_) => Some("udp"),
         TransportAddr::Relay(_) => Some("relay"),
         TransportAddr::Custom(custom) => Some(match custom.id() {
             WEBRTC_TRANSPORT_ID => "webrtc",
@@ -101,7 +98,7 @@ pub(crate) fn respond_with_paths(
                 .then(|| state.peer_endpoint(&entry.nickname))
                 .flatten()
                 .and_then(|id| row_endpoint(holders, Some(id)));
-            let selected = peer.map(|id| state.peer_path(id));
+            let selected = peer.and_then(|id| state.peer_path(id));
             (peer, selected)
         })
         .collect();
@@ -109,9 +106,9 @@ pub(crate) fn respond_with_paths(
     let endpoint = endpoint.clone();
     tokio::spawn(async move {
         for (row, (peer, selected)) in rows.iter_mut().zip(endpoints) {
-            let label = match (peer, selected) {
-                (Some(id), Some(path)) => active_path(&endpoint, id, path).await,
-                _ => "unknown".to_owned(),
+            let label = match peer {
+                Some(id) => active_path(&endpoint, id, selected).await,
+                None => "unknown".to_owned(),
             };
             if let Some(fields) = row.as_object_mut() {
                 fields.insert("path".to_owned(), label.into());
@@ -256,9 +253,9 @@ fn reader_from_reply(reply: &serde_json::Value) -> Option<serde_json::Value> {
 async fn active_path(
     endpoint: &Endpoint,
     peer: habilis_network::iroh::EndpointId,
-    selected: PathLabel,
+    selected: Option<PathLabel>,
 ) -> String {
-    if selected != PathLabel::Unknown {
+    if selected.is_some() {
         return peer_row_path(selected, &[]);
     }
     let active: Vec<TransportAddr> = active_transport_addrs(endpoint, peer).await.collect();
@@ -290,7 +287,7 @@ mod tests {
         assert_eq!(row["nickname"], "twin", "the other fields stay");
     }
 
-    fn ip() -> TransportAddr {
+    fn udp() -> TransportAddr {
         TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], 4433)))
     }
 
@@ -304,27 +301,27 @@ mod tests {
     }
 
     #[test]
-    fn selected_ip_path_stays_ip_when_active_addrs_lose_ip() {
+    fn selected_udp_path_stays_udp_when_active_addrs_lose_ip() {
         assert_eq!(
-            peer_row_path(PathLabel::Ip, &[relay()]),
-            "ip",
-            "the engine's selected ip path wins even when active addresses list only relay"
+            peer_row_path(Some(PathLabel::Udp), &[relay()]),
+            "udp",
+            "the engine's selected udp path wins even when active addresses list only relay"
         );
         assert_eq!(
-            peer_row_path(PathLabel::Multihop, &[relay()]),
+            peer_row_path(Some(PathLabel::Multihop), &[relay()]),
             "multihop",
             "a selected multihop path wins over active relay addresses"
         );
         assert_eq!(
-            peer_row_path(PathLabel::Unknown, &[ip(), relay()]),
-            "ip+relay",
+            peer_row_path(None, &[udp(), relay()]),
+            "udp+relay",
             "when the engine has no selected path yet, active addresses decide"
         );
     }
 
     #[test]
     fn labels_each_kind_of_active_address() {
-        assert_eq!(path_label(&[ip()]), "ip", "an ip path is labelled ip");
+        assert_eq!(path_label(&[udp()]), "udp", "an IP address is labelled udp");
         assert_eq!(
             path_label(&[relay()]),
             "relay",
@@ -350,8 +347,8 @@ mod tests {
     #[test]
     fn joins_several_kinds_in_a_fixed_order_without_repeats() {
         assert_eq!(
-            path_label(&[relay(), ip(), ip()]),
-            "ip+relay",
+            path_label(&[relay(), udp(), udp()]),
+            "udp+relay",
             "the labels of several hops are joined in order"
         );
         assert_eq!(

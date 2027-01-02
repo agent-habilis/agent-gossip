@@ -4,6 +4,7 @@ use anyhow::Result;
 use habilis_network::ops::blob;
 use habilis_network::ops::blob::BlobTicket;
 use habilis_network::protocol::{MessageBody, Nickname};
+use habilis_network::util::FileStem;
 
 use super::a2a_call_request::A2aCallRequest;
 use super::a2a_call_sugar::A2aCallSugar;
@@ -234,7 +235,7 @@ async fn fetch(
                 // receive dir is created under it.
                 let dir = crate::ensure_mesh_runtime_dir(&mesh)
                     .map_err(|error| anyhow::anyhow!("cannot prepare receive dir: {error}"))?
-                    .join(format!("{}.recv", nick.as_str()));
+                    .join(format!("{}.recv", FileStem::of_nickname(nick.as_str())));
                 tokio::fs::create_dir_all(&dir).await?;
                 Some(dir.join(ticket.sha256_hex()))
             }
