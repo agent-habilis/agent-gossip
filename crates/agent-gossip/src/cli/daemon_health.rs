@@ -213,7 +213,7 @@ mod tests {
             json!({"ready": true, "last_updated": NOW, "version": "0.19.1 (a33cc7f4 dirty:true)"});
         let line = health(&old)
             .and_then(|health| health.version_gap(BINARY))
-            .expect("another version is a gap");
+            .expect("a daemon started by an older release keeps that code until a restart");
         assert!(
             line.contains("0.19.1 (a33cc7f4 dirty:true)") && line.contains(BINARY),
             "the reader sees which binary the daemon has and which one it would get, got {line}"
