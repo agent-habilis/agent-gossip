@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(row["nickname"], "twin", "the other fields stay");
     }
 
-    fn ip() -> TransportAddr {
+    fn udp() -> TransportAddr {
         TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], 4433)))
     }
 
@@ -313,7 +313,7 @@ mod tests {
             "a selected multihop path wins over active relay addresses"
         );
         assert_eq!(
-            peer_row_path(None, &[ip(), relay()]),
+            peer_row_path(None, &[udp(), relay()]),
             "udp+relay",
             "when the engine has no selected path yet, active addresses decide"
         );
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn labels_each_kind_of_active_address() {
-        assert_eq!(path_label(&[ip()]), "udp", "an IP address is a udp path");
+        assert_eq!(path_label(&[udp()]), "udp", "an IP address is labelled udp");
         assert_eq!(
             path_label(&[relay()]),
             "relay",
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn joins_several_kinds_in_a_fixed_order_without_repeats() {
         assert_eq!(
-            path_label(&[relay(), ip(), ip()]),
+            path_label(&[relay(), udp(), udp()]),
             "udp+relay",
             "the labels of several hops are joined in order"
         );

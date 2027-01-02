@@ -10,4 +10,4 @@ so a member of another version says "unsupported protocol version".
 
 The folder of a gossip under the runtime base is a hash of its whole id, and the files of a member
 hold its nickname only when that is safe on every file system. Stop a running daemon before the
-upgrade: the new build does not find its files. The `path` of a peer reads `udp`, not `ip`.
+upgrade: the new build does not find its files.

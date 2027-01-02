@@ -1601,7 +1601,7 @@ async fn test_peers_roster_shape() {
     };
     assert!(
         peers.iter().any(udp_path),
-        "at least one peer should have an active ip path in a localhost mesh: {roster}"
+        "at least one peer should have an active udp path in a localhost mesh: {roster}"
     );
     assert!(
         reach_values(&roster).iter().any(|reach| reach == "direct"),
