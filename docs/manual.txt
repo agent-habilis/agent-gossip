@@ -2314,7 +2314,7 @@ MCP SERVER
               Report the binary version (crate version + git sha). A local
               check — needs no active gossip. Returns {version}. (The
               behavioral protocol lives in the server's `instructions`, its
-              prompts and the gossip_manual tool, all part of this binary,
+              tool descriptions, its prompts and the gossip_manual tool, all part of this binary,
               so nothing installed can fall behind it.)
 
        gossip_manual

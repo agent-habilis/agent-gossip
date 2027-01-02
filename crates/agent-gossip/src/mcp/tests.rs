@@ -26,10 +26,39 @@ const NOT_TOOLS: &[&str] = &[
     "last_seen",
     "bell_command",
     "bell_instruction",
+    "waiting_on",
     // task states
     "input_required",
     "auth_required",
 ];
+
+/// Claude Code cuts the instructions of a server, and the description of each tool, after 4096
+/// UTF-16 code units (seen with 2.1.355). The reserve is for the next rules.
+const INSTRUCTIONS_MAX: usize = 3500;
+const DESCRIPTION_MAX: usize = 4096;
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+#[test]
+fn the_instructions_and_the_descriptions_arrive_whole() {
+    let length = utf16_len(MCP_INSTRUCTIONS);
+    assert!(
+        length <= INSTRUCTIONS_MAX,
+        "the instructions have {length} of {INSTRUCTIONS_MAX} UTF-16 units. A harness cuts what is \
+         past its limit, and no agent learns those rules: move a rule to the description of its tool"
+    );
+    for tool in AgentGossipServer::tool_router().list_all() {
+        let described = utf16_len(tool.description.as_deref().unwrap_or_default());
+        assert!(
+            described <= DESCRIPTION_MAX,
+            "the description of {} has {described} of {DESCRIPTION_MAX} UTF-16 units, and a harness \
+             cuts what is past that",
+            tool.name
+        );
+    }
+}
 
 /// The instructions are the agent's map of this server. A tool named there
 /// that does not exist sends every MCP agent down a dead end, and the agent
