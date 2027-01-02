@@ -16,10 +16,11 @@ const NICKNAME_PREFIX: &str = "observer-";
 
 /// Open the screen on a gossip: with a daemon of its own that only watches, and that ends with it.
 pub(super) async fn observe(given: Option<&str>, password_stdin: bool) -> Result<()> {
-    // Before the join, so that a run with nowhere to show leaves no trace in the gossip.
-    check_terminal()?;
     let local = session::local_gossips().context("list the gossips of this machine")?;
     let target = chosen(given, &local)?;
+    // Before the password and the join: a run with nowhere to show asks for nothing and leaves no
+    // trace in the gossip.
+    check_terminal()?;
     let password = password_of(&target, password_stdin)?;
     let (daemon, pid) = start_daemon(&target, password.as_deref()).await?;
     let shown = view(daemon);
