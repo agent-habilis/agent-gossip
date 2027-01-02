@@ -1,3 +1,4 @@
+use crate::a2a::approval_verdict::ApprovedResult;
 use crate::a2a::result_chain::proofs;
 use crate::a2a::seq_ledger::{SeqLedger, SeqVerdict};
 
@@ -8,7 +9,86 @@ fn any_ledger() -> SeqLedger {
     let mut ledger = SeqLedger::at((sent, applied), kani::any());
     ledger.own_result = kani::any();
     kani::assume(ledger.own_result <= applied);
+    ledger.dropped_result = kani::any();
+    kani::assume(ledger.dropped_result <= sent);
     ledger
+}
+
+/// 1 step of the own legs from any state, and then any approval. The asserts keep the start state true
+/// for the next step, so this holds for a task of any length.
+#[kani::proof]
+fn an_approval_proves_only_a_result_that_was_sent() {
+    let before = any_ledger();
+    let mut ledger = before;
+    let seq: u64 = kani::any();
+    let step: u8 = kani::any();
+    match step {
+        0 => ledger.send(seq),
+        1 => ledger.give_back(seq),
+        2 => ledger.apply(seq),
+        3 => {
+            kani::assume(seq <= before.sent());
+            ledger.drop_result(seq);
+        }
+        4 => ledger.apply_sent(),
+        _ => ledger.forget_dropped_result(),
+    }
+    let approved = if kani::any() {
+        ApprovedResult::Seq(kani::any())
+    } else {
+        ApprovedResult::Unnamed
+    };
+    let proven = ledger.proven_result(approved);
+
+    kani::cover!(step == 3 && proven == Some(seq), "a dropped result arrived");
+    kani::cover!(step == 1 && ledger != before, "a seq goes back");
+    kani::cover!(
+        step == 2 && before.proven_result(approved).is_some() && proven.is_none(),
+        "a later leg ends the review"
+    );
+    kani::cover!(
+        matches!(approved, ApprovedResult::Seq(_))
+            && ledger.dropped_result > ledger.applied()
+            && proven.is_none(),
+        "the approval names another result"
+    );
+    kani::cover!(
+        approved == ApprovedResult::Unnamed && ledger.dropped_result > ledger.applied(),
+        "an approval with no name comes while a result is dropped"
+    );
+    assert!(
+        proven.is_none_or(|seq| seq <= ledger.sent()),
+        "the task would close on a result that was never sent"
+    );
+    assert!(
+        proven.is_none_or(|seq| approved == ApprovedResult::Seq(seq)),
+        "the task would close on a result that the approval does not name"
+    );
+    // From the step and the start state, because the ledger cannot testify that it forgot nothing.
+    let reached = match step {
+        2 => seq,
+        4 => before.sent(),
+        _ => before.applied(),
+    };
+    assert!(
+        proven.is_none_or(|named| named > reached),
+        "the review would name a leg after its result"
+    );
+    assert!(
+        step != 3
+            || seq <= before.applied()
+            || approved != ApprovedResult::Seq(seq)
+            || proven == Some(seq),
+        "a result that arrived would leave its task open"
+    );
+    assert!(
+        step < 5 || proven.is_none(),
+        "an approval would mean a result from before the new work"
+    );
+    assert!(
+        ledger.dropped_result <= ledger.sent(),
+        "the next step starts from a different state"
+    );
 }
 
 /// The state that a record holds is of a leg that was sent, after each step and for every seq.

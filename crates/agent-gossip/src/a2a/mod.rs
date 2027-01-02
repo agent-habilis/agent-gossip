@@ -10,6 +10,7 @@ pub use self::model::{
 
 pub(crate) mod a2a_app;
 pub(crate) mod a2a_binding;
+pub(crate) mod ack_run;
 pub(crate) mod approval_verdict;
 pub(crate) mod broadcast_params;
 pub(crate) mod card;

@@ -92,6 +92,19 @@ test("granularity: a skipped use ends the block on both sides", () => {
   // Any other attribute pins its use and ends nothing.
   granularity("use a::B;\n#[cfg(unix)]\nuse a::C;\nuse a::D;\n", 1);
 });
+test("a skipped item that is no use: the imports in it and after it follow the rules", () => {
+  const macro = "macro_rules! a {\n($item:item) => {\n#[rustfmt::skip]\n$item\n};\n}\n";
+  granularity(`${macro}use a::B;\nuse a::C;\n`, 1);
+  groups(`${macro}use crate::A;\nuse std::fmt;\n`, 1);
+  granularity("#[rustfmt::skip]\nfn a() {\nuse a::B;\nuse a::C;\n}\n", 1);
+  groups("#[rustfmt::skip]\nfn a() {\nuse crate::A;\nuse std::fmt;\n}\n", 1);
+});
+test("a bracket inside an attribute does not end it", () => {
+  // The attribute pins the first use, and the 2 after it merge.
+  granularity("#[custom([a], #[b])]\nuse a::B;\nuse a::C;\nuse a::D;\n", 1);
+  groups("use crate::A;\n#[custom([a], #[b])]\nuse std::fmt;\n", 1);
+});
+
 type Line = "plain" | "skip" | "cfg" | "comment";
 const LINES: Line[] = ["plain", "skip", "cfg", "comment"];
 

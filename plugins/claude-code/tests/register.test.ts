@@ -17,6 +17,7 @@ import {
   layoutTaskRows,
   formatTaskSummaryHeader,
   formatToolSummary,
+  ackArgs,
   readWatchAnswer,
   isHiddenByEnv,
   isWorkingTask,
@@ -206,6 +207,11 @@ test('a watch answer is read once for every harness: repeats, gaps, notices and 
   const repeatedGap = readWatchAnswer(watched([{ event: 'gap', missed_before: 40, repeat: true }]), 'alice');
   expect(repeatedGap?.gap, 'a gap reported before is not logged again').toBeNull();
   expect(repeatedGap?.anyGap?.missed_before, 'a harness that posts the gap in its turn still sees it').toBe(40);
+
+  const room = { gossip: 'g1', nickname: 'alice' };
+  const named = readWatchAnswer('{"events":[{"seq":2,"event":"peer_return"},{"run":7,"seq":3,"event":"peer_return"}]}', 'alice');
+  expect(named && ackArgs(room, named).slice(-4), 'the ack names the run that sent the batch').toEqual(['--through', '3', '--run', '7']);
+  expect(gapOnly && ackArgs(room, gapOnly), 'a batch with no run is confirmed by its seq alone').not.toContain('--run');
 
   expect(readWatchAnswer('{"shutdown":true}', 'alice')?.shutdown, 'a stopped daemon ends the watch').toBe(true);
   expect(readWatchAnswer('{"ok":false,"error":"x"}', 'alice'), 'an error is no batch: the loop retries').toBeNull();

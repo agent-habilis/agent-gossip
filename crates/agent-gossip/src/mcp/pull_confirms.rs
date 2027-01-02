@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
 use rmcp::model::RequestId;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use super::daemon_bridge::{DaemonTuning, ResolvedDaemon};
 use super::{agent_gossip_server, daemon_bridge};
@@ -25,6 +27,32 @@ pub(crate) struct PendingPull {
     pub(crate) request: RequestId,
     pub(crate) daemon: ResolvedDaemon,
     pub(crate) through: u64,
+    /// Absent when the daemon names no run.
+    pub(crate) run: Option<u32>,
+}
+
+/// What the `ack` of a batch takes from its last line. A daemon that names no run still gets its `ack`,
+/// or the same messages come again on each pull.
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct BatchEnd {
+    pub(crate) seq: Option<u64>,
+    pub(crate) run: Option<u32>,
+}
+
+impl BatchEnd {
+    /// Read the last `line` of a batch, and take the run out of it: the run means nothing to the agent.
+    /// The daemon writes it as the first field, so the rest of the line keeps its bytes.
+    pub(crate) fn take(line: &mut Box<RawValue>) -> Self {
+        let end: Self = serde_json::from_str(line.get()).unwrap_or_default();
+        let without_run = end.run.and_then(|run| {
+            let rest = line.get().strip_prefix(&format!("{{\"run\":{run},"))?;
+            RawValue::from_string(format!("{{{rest}")).ok()
+        });
+        if let Some(for_agent) = without_run {
+            *line = for_agent;
+        }
+        end
+    }
 }
 
 impl PullConfirms {
@@ -70,6 +98,7 @@ impl PullConfirms {
         let ack = IpcCommand::Ack {
             mesh: pull.daemon.mesh.clone(),
             through,
+            run: pull.run,
         };
         let reply = daemon_bridge::send_ipc(&self.tuning, &pull.daemon, &ack).await;
         if let Err(error) = reply.and_then(|raw| agent_gossip_server::parse_ipc_reply(&raw)) {
@@ -86,9 +115,10 @@ mod tests {
     use futures_util::poll;
     use habilis_network::protocol::{MeshId, Nickname};
     use rmcp::model::RequestId;
+    use serde_json::value::RawValue;
     use tokio::sync::oneshot;
 
-    use super::{PendingPull, PullConfirms};
+    use super::{BatchEnd, PendingPull, PullConfirms};
     use crate::mcp::daemon_bridge::{DaemonTuning, ResolvedDaemon};
 
     fn pull(request: i64) -> PendingPull {
@@ -102,6 +132,7 @@ mod tests {
                 peer_count: 0,
             },
             through: 1,
+            run: Some(7),
         }
     }
 
@@ -111,6 +142,34 @@ mod tests {
             ping_window_secs: 1,
             longpoll_max_ms: 1,
         })
+    }
+
+    #[test]
+    fn a_batch_is_confirmed_with_its_run_and_without_one() {
+        for (line, seq, run, for_agent) in [
+            (
+                r#"{"run":7,"seq":3,"event":"info"}"#,
+                Some(3),
+                Some(7),
+                r#"{"seq":3,"event":"info"}"#,
+            ),
+            (
+                r#"{"event":"info","seq":3}"#,
+                Some(3),
+                None,
+                r#"{"event":"info","seq":3}"#,
+            ),
+            (
+                r#"{"event":"gap","missed_before":4}"#,
+                None,
+                None,
+                r#"{"event":"gap","missed_before":4}"#,
+            ),
+        ] {
+            let mut entry: Box<RawValue> = serde_json::from_str(line).expect("the row is JSON");
+            assert_eq!(BatchEnd::take(&mut entry), BatchEnd { seq, run }, "{line}");
+            assert_eq!(entry.get(), for_agent, "the agent sees no run: {line}");
+        }
     }
 
     #[test]

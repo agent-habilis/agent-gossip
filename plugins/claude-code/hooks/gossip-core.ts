@@ -61,6 +61,8 @@ export interface MetaSlot {
 /** One event of a `poll` answer. */
 export interface SurfacedEvent {
   seq?: number;
+  /** The run of the daemon, on the last line of a batch: the `ack` names it. */
+  run?: number;
   event?: string;
   type?: string;
   subtype?: string;
@@ -322,6 +324,8 @@ export interface WatchBatch {
   waking: SurfacedEvent[];
   /** The seq to `ack` once the turn entered: the newest event, or the seq before a gap. */
   through: number;
+  /** The run of the daemon that sent the batch: its `ack` names it, so a daemon that started again refuses it. */
+  run: number | null;
   /** A gap is confirmed by an `ack` even with no turn: the daemon moves past notices by itself. */
   ackWithoutTurn: boolean;
   /** An event that can change the header: a peer came or went, or a meta document changed. */
@@ -349,6 +353,7 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
       notices: [],
       waking: [],
       through: 0,
+      run: null,
       ackWithoutTurn: false,
       roomChanged: true,
       tasks: null,
@@ -373,6 +378,7 @@ export function readWatchAnswer(stdout: string | null | undefined, ownNickname: 
     notices: splitPolledEvents(fresh, ownNickname).notices,
     waking: splitPolledEvents(events, ownNickname).waking,
     through: maxSeqOf(events, Math.max(0, missedBefore - 1)),
+    run: answer.at(-1)?.run ?? null,
     ackWithoutTurn: gap !== null,
     roomChanged: fresh.some((ev) => changesRoom(ev, ownNickname)),
     tasks: Array.isArray(parsed.tasks) ? (parsed.tasks as TaskRow[]) : null,
@@ -384,9 +390,13 @@ export function watchArgs(room: { gossip: string; nickname: string }): string[] 
   return ['poll', '--gossip', room.gossip, '--nickname', room.nickname, '--watch'];
 }
 
-/** The argv that confirms the session read a room's events up to `through`. */
-export function ackArgs(room: { gossip: string; nickname: string }, through: number): string[] {
-  return ['ack', '--gossip', room.gossip, '--nickname', room.nickname, '--through', String(through)];
+/** The argv that confirms the session read the batch. */
+export function ackArgs(
+  room: { gossip: string; nickname: string },
+  { through, run }: Pick<WatchBatch, 'through' | 'run'>,
+): string[] {
+  const args = ['ack', '--gossip', room.gossip, '--nickname', room.nickname, '--through', String(through)];
+  return run === null ? args : [...args, '--run', String(run)];
 }
 
 /**

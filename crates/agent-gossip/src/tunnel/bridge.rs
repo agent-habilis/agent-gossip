@@ -1,28 +1,57 @@
 //! The a2a consumer: bind a local `127.0.0.1:PORT` an unmodified A2A client
-//! points at, and forward each accepted connection over one shared QUIC
-//! connection to the exposer — rewriting the Agent Card's URLs on the way back.
+//! points at, and forward each request over one shared QUIC connection to the
+//! exposer — rewriting the Agent Card's URLs on the way back.
 
+use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::stream::FuturesUnordered;
 use habilis_network::iroh::endpoint::{Connection, RecvStream, SendStream};
 use habilis_network::iroh::{Endpoint, EndpointAddr};
 use habilis_network::net::{add_peer_addr, address_book, build_peer_endpoint};
 use habilis_network::protocol::{Password, TicketAuth};
-use tokio::io::AsyncWriteExt;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Bytes, Incoming};
+use hyper::client::conn::http1 as origin_side;
+use hyper::header::{
+    ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, TRANSFER_ENCODING,
+};
+use hyper::server::conn::http1 as server_side;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper_util::rt::TokioIo;
+use tokio::io::Join;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::timeout;
 
 use super::a2a_ticket::A2aTicket;
-use super::card_rewriter::{CardRewriter, find_head_end};
-use super::local_gate::{LocalGate, MAX_HEAD_BYTES, Refusal, refusal_response};
-use super::{A2A_ALPN, A2A_TICKET_LABEL};
+use super::answer_plan::{AnswerPlan, can_be_card};
+use super::held_body::HeldBody;
+use super::local_gate::{LocalGate, Refusal};
+use super::origin_slot::{OriginSlot, Upgrade};
+use super::{A2A_ALPN, A2A_TICKET_LABEL, card_rewriter, hop_headers};
+
+/// Cap on the headers of 1 message. The default of hyper is 100, and a client that worked with the
+/// origin alone must work through the bridge.
+const MAX_HEADERS: usize = 1024;
 
 /// How long the first dial keeps retrying while the exposer's address
 /// propagates through the lookups.
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(90);
 const RETRY_DELAY: Duration = Duration::from_secs(3);
+
+/// Cap on the local connections of 1 bridge. QUIC lets 100 of them have an open stream, and the
+/// others wait in line. At the cap the new one is closed, because an old one can be in use. Each holds
+/// less than 24 MiB for a client that reads nothing, so all of them hold less than 3 GiB.
+pub(super) const MAX_LOCAL_CONNECTIONS: usize = 128;
+
+/// How long a new local connection can take to send its first whole request head. Without a limit,
+/// silent connections would hold each place of [`MAX_LOCAL_CONNECTIONS`]. The header timer of hyper
+/// also counts the time between 2 requests, and an idle client must keep its connection.
+pub(super) const FIRST_HEAD_WITHIN: Duration = Duration::from_secs(30);
 
 /// Consumer: redeem `ticket`, bind a local A2A endpoint, and bridge it to the
 /// exposer. `local_port` is the port to bind (ephemeral when `None`).
@@ -106,9 +135,19 @@ impl<'shared> Bridge<'shared> {
             gate: local.gate,
         }
     }
+
+    /// Open a bi-stream to the origin and present the ticket credential on it.
+    async fn open_stream(&self) -> Result<Join<RecvStream, SendStream>> {
+        let connection = self.shared.get().await?;
+        let (mut send, recv) = connection.open_bi().await?;
+        send.write_all(self.auth.token.as_bytes())
+            .await
+            .context("sending the auth token failed")?;
+        Ok(tokio::io::join(recv, send))
+    }
 }
 
-async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
+pub(super) async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> {
     use futures_util::StreamExt as _;
 
     let mut flows = FuturesUnordered::new();
@@ -116,6 +155,10 @@ async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> 
         tokio::select! {
             accepted = listener.accept() => {
                 let (tcp, peer) = accepted.context("accepting a local A2A connection failed")?;
+                if flows.len() == MAX_LOCAL_CONNECTIONS {
+                    tracing::warn!(%peer, "a2a bridge is full: closed a new local connection");
+                    continue;
+                }
                 flows.push(async move {
                     if let Err(error) = forward_one(bridge, tcp).await {
                         tracing::debug!(%error, %peer, "a2a bridge connection ended");
@@ -127,118 +170,155 @@ async fn accept_loop(bridge: &Bridge<'_>, listener: &TcpListener) -> Result<()> 
     }
 }
 
-/// Screen the local client's opening request, then open a bi-stream on the
-/// shared connection, present the auth token, and proxy the connection over it
-/// (rewriting the response).
-///
-/// Screening only the first request of a connection is enough: a client that
-/// fails it is answered and dropped, so it never reaches a second.
+/// Serve one local connection. Each request on it passes the gate and gets a bi-stream of its own on
+/// the shared connection, so no request of a connection goes past the gate, and the exposer needs to
+/// know no HTTP.
 pub(super) async fn forward_one(bridge: &Bridge<'_>, tcp: TcpStream) -> Result<()> {
-    let mut tcp = tcp;
-    let opening = match screen_opening_request(&mut tcp, &bridge.gate).await {
-        Ok(opening) => opening,
-        Err(refusal) => {
-            tracing::debug!(reason = refusal.0, "a2a bridge refused a local client");
-            let _ = tcp.write_all(&refusal_response(&refusal)).await;
-            let _ = tcp.shutdown().await;
-            return Ok(());
+    let slot = OriginSlot::default();
+    let heard = Notify::new();
+    let service = service_fn(|request| {
+        heard.notify_one();
+        let answered = answer(bridge, &slot, request);
+        async { Ok::<_, Infallible>(answered.await.unwrap_or_else(Failure::answer)) }
+    });
+    let mut http = server_side::Builder::new();
+    http.preserve_header_case(true)
+        // The answer of the origin goes back as it is, with its own date or none.
+        .auto_date_header(false)
+        .max_headers(MAX_HEADERS);
+    let server = http.serve_connection(TokioIo::new(tcp), service);
+    let server = server.with_upgrades();
+    let silent = async {
+        if timeout(FIRST_HEAD_WITHIN, heard.notified()).await.is_ok() {
+            std::future::pending::<()>().await;
         }
     };
-    let connection = bridge.shared.get().await?;
-    let (mut send, recv) = connection.open_bi().await?;
-    send.write_all(bridge.auth.token.as_bytes())
-        .await
-        .context("sending the auth token failed")?;
-    send.write_all(&opening)
-        .await
-        .context("forwarding the screened request failed")?;
-    rewriting_proxy(tcp, send, recv, &bridge.local_base).await;
+    tokio::select! {
+        ended = slot.run_beside(server) => ended?,
+        () = silent => bail!("no whole request head came in {FIRST_HEAD_WITHIN:?}"),
+    }
+    if let Some(upgrade) = slot.take_upgrade() {
+        slot.run_beside(upgrade.splice()).await?;
+    }
     Ok(())
 }
 
-/// Read the client's first request head, screen it, and return the bytes to
-/// forward: the screened head plus whatever body bytes arrived with it.
-async fn screen_opening_request(tcp: &mut TcpStream, gate: &LocalGate) -> Result<Vec<u8>, Refusal> {
-    use tokio::io::AsyncReadExt as _;
+type Answer = Response<BoxBody<Bytes, hyper::Error>>;
 
-    let mut buffer = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
-    loop {
-        if let Some(screened) = screen_head(&buffer, gate) {
-            return screened;
-        }
-        if buffer.len() > MAX_HEAD_BYTES {
-            return Err(Refusal("request head too large"));
-        }
-        match tcp.read(&mut chunk).await {
-            Ok(0) | Err(_) => return Err(Refusal("malformed request")),
-            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-        }
+/// Why a request got no answer of the origin.
+enum Failure {
+    Refused(Refusal),
+    /// `CONNECT` asks the origin to be a proxy, and no A2A server is one.
+    NoProxy,
+    /// The exposer or the origin is not there, or it broke off before its answer was complete.
+    NoAnswer(anyhow::Error),
+}
+
+impl Failure {
+    fn no_answer(error: impl Into<anyhow::Error>) -> Self {
+        Self::NoAnswer(error.into())
     }
-}
 
-/// The bytes to forward for the request that `buffer` starts, or `None` while the blank line that
-/// ends its head has not arrived.
-fn screen_head(buffer: &[u8], gate: &LocalGate) -> Option<Result<Vec<u8>, Refusal>> {
-    let end = find_head_end(buffer)?;
-    let screened = std::str::from_utf8(&buffer[..end])
-        .map_err(|_| Refusal("request head is not valid utf-8"))
-        .and_then(|head| gate.screen(head));
-    Some(screened.map(|head| {
-        let mut out = head.into_bytes();
-        out.extend_from_slice(&buffer[end + 4..]);
-        out
-    }))
-}
-
-/// Splice the local client and the QUIC bi-stream: the client's request is
-/// written to QUIC untouched; the response is streamed back through the
-/// [`CardRewriter`], which rewrites only Agent Card URLs and passes everything
-/// else (SSE, task results) byte-for-byte.
-async fn rewriting_proxy(
-    client: TcpStream,
-    mut quic_send: SendStream,
-    quic_recv: RecvStream,
-    local_base: &str,
-) {
-    let (mut client_read, mut client_write) = client.into_split();
-    let request = async {
-        let _ = tokio::io::copy(&mut client_read, &mut quic_send).await;
-        let _ = quic_send.finish();
-        let _ = tokio::time::timeout(Duration::from_secs(2), quic_send.stopped()).await;
-    };
-    let response = rewrite_response(quic_recv, &mut client_write, local_base);
-    tokio::join!(request, response);
-    let _ = client_write.shutdown().await;
-}
-
-/// Read the response side of the bi-stream, feed it through the rewriter, and
-/// write the (possibly rewritten) bytes to the client until EOF.
-async fn rewrite_response<Writer>(
-    mut quic_recv: RecvStream,
-    client_write: &mut Writer,
-    local_base: &str,
-) where
-    Writer: AsyncWriteExt + Unpin,
-{
-    let mut rewriter = CardRewriter::new(local_base.to_owned());
-    let mut buffer = vec![0u8; 16 * 1024];
-    loop {
-        match quic_recv.read(&mut buffer).await {
-            // `Ok(None)` is a clean end of stream; a read error ends it too.
-            Ok(None) | Err(_) => break,
-            Ok(Some(read)) => {
-                let out = rewriter.feed(&buffer[..read]);
-                if !out.is_empty() && client_write.write_all(&out).await.is_err() {
-                    return;
-                }
+    fn answer(self) -> Answer {
+        let (status, reason) = match self {
+            Self::Refused(refusal) => {
+                tracing::debug!(reason = refusal.0, "a2a bridge refused a local client");
+                (StatusCode::FORBIDDEN, refusal.0)
             }
+            Self::NoProxy => (StatusCode::NOT_IMPLEMENTED, "the bridge is no proxy"),
+            Self::NoAnswer(error) => {
+                tracing::debug!(%error, "a2a bridge got no answer");
+                (StatusCode::BAD_GATEWAY, "the origin gave no answer")
+            }
+        };
+        let body = whole_body(format!("{{\"error\":\"{reason}\"}}"));
+        let mut answer = Response::new(body);
+        *answer.status_mut() = status;
+        let headers = answer.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if status == StatusCode::FORBIDDEN {
+            // A client that fails the gate gets no second try on this connection.
+            headers.insert(CONNECTION, HeaderValue::from_static("close"));
         }
+        answer
     }
-    let tail = rewriter.finish();
-    if !tail.is_empty() {
-        let _ = client_write.write_all(&tail).await;
+}
+
+fn whole_body(bytes: impl Into<Bytes>) -> BoxBody<Bytes, hyper::Error> {
+    let body = Full::new(bytes.into());
+    body.map_err(|never| match never {}).boxed()
+}
+
+async fn answer(
+    bridge: &Bridge<'_>,
+    slot: &OriginSlot,
+    mut request: Request<Incoming>,
+) -> Result<Answer, Failure> {
+    let screened = bridge.gate.screen(request.headers_mut());
+    screened.map_err(Failure::Refused)?;
+    if request.method() == Method::CONNECT {
+        return Err(Failure::NoProxy);
     }
+    let client = hop_headers::asks_for_websocket(request.headers())
+        .then(|| hyper::upgrade::on(&mut request));
+    prepare_for_origin(&mut request, client.is_some()).map_err(Failure::no_answer)?;
+    let path = request.uri().path().to_owned();
+
+    let stream = bridge.open_stream().await.map_err(Failure::NoAnswer)?;
+    let mut http = origin_side::Builder::new();
+    http.preserve_header_case(true).max_headers(MAX_HEADERS);
+    let connected = http.handshake(TokioIo::new(stream)).await;
+    let (mut sender, connection) = connected.map_err(Failure::no_answer)?;
+    slot.connect(Box::pin(connection.with_upgrades()));
+    let mut answer = sender
+        .send_request(request)
+        .await
+        .map_err(Failure::no_answer)?;
+
+    let origin = hyper::upgrade::on(&mut answer);
+    let (mut head, body) = answer.into_parts();
+    hop_headers::strip(&mut head.headers);
+    let content_type = head.headers.get(CONTENT_TYPE);
+    let content_type = content_type.and_then(|value| value.to_str().ok());
+    let to_hold = can_be_card(&path, content_type, &body.size_hint());
+    match AnswerPlan::of(head.status, client.is_some(), to_hold) {
+        AnswerPlan::Stream => Ok(Response::from_parts(head, body.boxed())),
+        AnswerPlan::Hold => {
+            let read = HeldBody::read(body).await;
+            let (as_it_was, bytes) = read.map_err(Failure::no_answer)?;
+            let card = bytes
+                .and_then(|bytes| card_rewriter::rewrite_card_body(&bytes, &bridge.local_base));
+            let Some(card) = card else {
+                return Ok(Response::from_parts(head, as_it_was.boxed()));
+            };
+            head.headers.remove(TRANSFER_ENCODING);
+            head.headers.insert(CONTENT_LENGTH, card.len().into());
+            Ok(Response::from_parts(head, whole_body(card)))
+        }
+        AnswerPlan::Upgrade => {
+            slot.upgrade(client.map(|client| Upgrade { client, origin }));
+            hop_headers::mark_websocket(&mut head.headers);
+            Ok(Response::from_parts(head, whole_body(Bytes::new())))
+        }
+        AnswerPlan::Refuse => Err(Failure::NoAnswer(anyhow!(
+            "the origin changed the protocol, and the client did not ask for it"
+        ))),
+    }
+}
+
+/// Turn the request of the client into one of the bridge.
+fn prepare_for_origin(request: &mut Request<Incoming>, websocket: bool) -> Result<()> {
+    let target = request.uri().path_and_query();
+    let target: Uri = target.map_or("/", |target| target.as_str()).parse()?;
+    *request.uri_mut() = target;
+    let headers = request.headers_mut();
+    hop_headers::strip(headers);
+    if websocket {
+        hop_headers::mark_websocket(headers);
+    }
+    // Any JSON answer can hold a card, and the bridge must be able to read it.
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    Ok(())
 }
 
 /// A lazily-dialed, self-healing QUIC connection shared across every local flow
@@ -282,116 +362,5 @@ impl SharedConnection {
         };
         *guard = Some(connection.clone());
         Ok(connection)
-    }
-}
-
-#[cfg(test)]
-mod properties {
-    use arbitrary::{Result, Unstructured};
-    use habilis_network_property::Property;
-
-    use crate::property_input;
-    use crate::tunnel::card_rewriter;
-    use crate::tunnel::local_gate::{LocalGate, Refusal, TOKEN_HEADER};
-
-    type Screened = std::result::Result<Vec<u8>, Refusal>;
-
-    const AUTHORITY: &str = "127.0.0.1:7777";
-
-    fn head(input: &mut Unstructured<'_>, token: &str) -> Result<String> {
-        let lines = [
-            format!("Host: {AUTHORITY}"),
-            "Host: localhost:7777".to_owned(),
-            "Host: evil.example".to_owned(),
-            "Origin: https://evil.example".to_owned(),
-            format!("{TOKEN_HEADER}: {token}"),
-            "Content-Length: 2".to_owned(),
-        ];
-        let mut head = "POST /message HTTP/1.1".to_owned();
-        // 3 of 4 heads start as a client sends them, so that enough heads pass the gate.
-        if input.int_in_range(0_u8..=3)? > 0 {
-            head = format!("{head}\r\nHost: {AUTHORITY}\r\n{TOKEN_HEADER}: {token}");
-        }
-        for _ in 0..input.int_in_range(0_u8..=2)? {
-            head.push_str("\r\n");
-            head.push_str(input.choose(&lines)?);
-        }
-        if input.arbitrary()? {
-            return Ok(head);
-        }
-        property_input::near(input, &head)
-    }
-
-    /// The answer for a read that holds all but the last `tail` bytes.
-    fn without_tail(whole: &Screened, tail: usize) -> Screened {
-        match whole {
-            Ok(out) => Ok(out[..out.len() - tail].to_vec()),
-            Err(refusal) => Err(Refusal(refusal.0)),
-        }
-    }
-
-    fn check_each_split(request: &[u8], end: usize, gate: &LocalGate, whole: &Screened) {
-        for split in 0..=request.len() {
-            let part = super::screen_head(&request[..split], gate);
-            if split < end {
-                assert!(part.is_none(), "an answer before the head ends at {split}");
-                continue;
-            }
-            let part = part.expect("this split is past the blank line");
-            let expected = without_tail(whole, request.len() - split);
-            assert_eq!(part, expected, "split at byte {split}");
-        }
-    }
-
-    fn header_names(forwarded: &[u8]) -> Vec<String> {
-        let text = String::from_utf8_lossy(forwarded);
-        let mut names = Vec::new();
-        for line in text.split("\r\n").skip(1) {
-            if line.is_empty() {
-                break;
-            }
-            if let Some((name, _)) = line.split_once(':') {
-                names.push(name.trim().to_ascii_lowercase());
-            }
-        }
-        names
-    }
-
-    /// The read loop sees the request in parts, so each split must give the same answer. No head
-    /// that the gate accepts has an `Origin`: the gate refuses each head with one.
-    #[test]
-    fn prop_a_screened_head_has_no_token_and_no_origin_at_each_split() {
-        let (mut forwarded_heads, mut with_token) = (0_u32, 0_u32);
-        Property::new(4096).check(|input| {
-            let (gate, token) = LocalGate::new(AUTHORITY.to_owned(), input.arbitrary()?);
-            let mut request = head(input, token.as_deref().unwrap_or("none"))?.into_bytes();
-            request.extend_from_slice(b"\r\n\r\nhi");
-            let end = card_rewriter::find_head_end(&request)
-                .expect("each case adds the end of the head")
-                + 4;
-
-            let whole =
-                super::screen_head(&request, &gate).expect("the request holds a blank line");
-            check_each_split(&request, end, &gate, &whole);
-            if let Ok(forwarded) = whole {
-                forwarded_heads += 1;
-                let sent = header_names(&request);
-                with_token += u32::from(sent.iter().any(|name| name == TOKEN_HEADER));
-                let names = header_names(&forwarded);
-                let secret = |name: &String| name == "origin" || name == TOKEN_HEADER;
-                assert!(!names.iter().any(secret), "a header passed: {names:?}");
-            }
-            Ok(())
-        });
-
-        let floor = property_input::REACH_FLOOR;
-        assert!(
-            forwarded_heads >= floor,
-            "too few heads passed: {forwarded_heads}"
-        );
-        assert!(
-            with_token >= floor,
-            "too few of them had the token: {with_token}"
-        );
     }
 }

@@ -1,10 +1,8 @@
 use habilis_network::protocol::ct_eq;
+use hyper::HeaderMap;
+use hyper::header::{HOST, HeaderValue, ORIGIN};
 
 use super::SECRET_LEN;
-
-/// Largest request head the gate will buffer before refusing. A head is a URL
-/// and a handful of headers; anything approaching this is not a client.
-pub(super) const MAX_HEAD_BYTES: usize = 32 * 1024;
 
 /// The header a local client presents to prove it was told the bridge's token.
 ///
@@ -63,62 +61,30 @@ impl LocalGate {
         )
     }
 
-    /// Screen one request head, returning it with the token header removed.
-    ///
-    /// `head` is everything up to (not including) the blank line that ends the
-    /// head. The returned string is what gets forwarded, terminator included.
-    pub(super) fn screen(&self, head: &str) -> Result<String, Refusal> {
-        let mut lines = head.split("\r\n");
-        let request_line = lines
-            .next()
-            .filter(|line| !line.is_empty())
-            .ok_or(Refusal("malformed request"))?;
-        let fields = lines.filter(|line| !line.is_empty());
-        let headers: Result<Vec<(String, &str, &str)>, Refusal> = fields
-            .map(|line| {
-                let split = line.split_once(':');
-                split
-                    .map(|(name, value)| (str::to_ascii_lowercase(name.trim()), value.trim(), line))
-                    .ok_or(Refusal("malformed header"))
-            })
-            .collect();
-        let headers = headers?;
-        let values_of = |wanted: &str| -> Vec<&str> {
-            headers
-                .iter()
-                .filter(|(name, ..)| name == wanted)
-                .map(|(_, value, _)| *value)
-                .collect()
-        };
-
+    /// Screen the headers of one request. A request that passes has no token header any more: it is
+    /// ours, not the origin's.
+    pub(super) fn screen(&self, headers: &mut HeaderMap) -> Result<(), Refusal> {
         // No A2A SDK sends `Origin`; a browser always does on a cross-origin
         // request, and cannot suppress it. Its presence is the tell.
-        if headers.iter().any(|(name, ..)| name == "origin") {
+        if headers.contains_key(ORIGIN) {
             return Err(Refusal("cross-origin requests are refused"));
         }
         // Two `Host` headers let a proxy and an origin disagree about the
         // target — request smuggling's opening move.
-        let [host] = values_of("host")[..] else {
+        let hosts: Vec<&HeaderValue> = headers.get_all(HOST).iter().collect();
+        let [host] = hosts[..] else {
             return Err(Refusal("exactly one host header is required"));
         };
-        if !self.host_matches(host) {
+        if !host.to_str().is_ok_and(|host| self.host_matches(host)) {
             return Err(Refusal("host does not match the bridge address"));
         }
-        self.check_token(&values_of(TOKEN_HEADER))?;
-
-        let mut kept = String::with_capacity(head.len());
-        kept.push_str(request_line);
-        kept.push_str("\r\n");
-        // The token header is ours, not the origin's: dropped, never forwarded.
-        for (_, _, line) in headers.iter().filter(|(name, ..)| name != TOKEN_HEADER) {
-            kept.push_str(line);
-            kept.push_str("\r\n");
-        }
-        kept.push_str("\r\n");
-        Ok(kept)
+        let presented: Vec<&HeaderValue> = headers.get_all(TOKEN_HEADER).iter().collect();
+        self.check_token(&presented)?;
+        headers.remove(TOKEN_HEADER);
+        Ok(())
     }
 
-    fn check_token(&self, presented: &[&str]) -> Result<(), Refusal> {
+    fn check_token(&self, presented: &[&HeaderValue]) -> Result<(), Refusal> {
         let Some(expected) = self.token.as_ref() else {
             return Ok(());
         };
@@ -129,7 +95,8 @@ impl LocalGate {
                 Refusal("duplicate token header")
             });
         };
-        let presented = decode_token(presented).ok_or(Refusal("malformed bridge token"))?;
+        let presented = presented.to_str().ok().and_then(decode_token);
+        let presented = presented.ok_or(Refusal("malformed bridge token"))?;
         if ct_eq(expected, &presented) {
             Ok(())
         } else {
@@ -163,20 +130,36 @@ fn decode_token(hex: &str) -> Option<[u8; SECRET_LEN]> {
     Some(out)
 }
 
-/// The refusal a screened-out client gets. `Connection: close` because the
-/// gate has consumed an unknown amount of the request and will not read on.
-pub(super) fn refusal_response(refusal: &Refusal) -> Vec<u8> {
-    let body = format!("{{\"error\":\"{}\"}}", refusal.0);
-    format!(
-        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
-}
-
 #[cfg(test)]
 mod tests {
+    use hyper::HeaderMap;
+    use hyper::header::{HeaderName, HeaderValue};
+
     use super::{LocalGate, Refusal, TOKEN_HEADER};
+
+    /// Screen the headers of `head`, and give the head with the lines of the headers that are left.
+    fn screen(gate: &LocalGate, head: &str) -> Result<String, Refusal> {
+        let (request_line, lines) = head.split_once("\r\n").expect("a head has headers");
+        let named = lines.split("\r\n").map(|line| {
+            let (name, value) = line.split_once(':').expect("a header has a colon");
+            let name: HeaderName = name.parse().expect("the test names are valid");
+            (name, value.trim(), line)
+        });
+        let named: Vec<(HeaderName, &str, &str)> = named.collect();
+        let mut headers = HeaderMap::new();
+        for (name, value, _) in &named {
+            let value: HeaderValue = value.parse().expect("the test values are valid");
+            headers.append(name, value);
+        }
+        gate.screen(&mut headers)?;
+        let mut kept = format!("{request_line}\r\n");
+        for (_, _, line) in named.iter().filter(|(name, ..)| headers.contains_key(name)) {
+            kept.push_str(line);
+            kept.push_str("\r\n");
+        }
+        kept.push_str("\r\n");
+        Ok(kept)
+    }
 
     fn gated() -> (LocalGate, String) {
         let (gate, token) = LocalGate::new("127.0.0.1:7777".to_owned(), false);
@@ -190,11 +173,11 @@ mod tests {
     #[test]
     fn a_request_with_the_token_passes_and_the_token_is_not_forwarded() {
         let (gate, token) = gated();
-        let forwarded = gate
-            .screen(&head(&format!(
-                "{TOKEN_HEADER}: {token}\r\nContent-Length: 0"
-            )))
-            .expect("a tokened request passes");
+        let forwarded = screen(
+            &gate,
+            &head(&format!("{TOKEN_HEADER}: {token}\r\nContent-Length: 0")),
+        )
+        .expect("a tokened request passes");
         assert!(
             forwarded.starts_with("POST /message HTTP/1.1\r\n"),
             "a forwarded request starts with its request line"
@@ -217,7 +200,7 @@ mod tests {
     fn a_request_without_the_token_is_refused() {
         let (gate, _) = gated();
         assert_eq!(
-            gate.screen(&head("Content-Length: 0")),
+            screen(&gate, &head("Content-Length: 0")),
             Err(Refusal("missing bridge token")),
             "a request without the token is refused as missing"
         );
@@ -228,12 +211,12 @@ mod tests {
         let (gate, _) = gated();
         let wrong = "00".repeat(32);
         assert_eq!(
-            gate.screen(&head(&format!("{TOKEN_HEADER}: {wrong}"))),
+            screen(&gate, &head(&format!("{TOKEN_HEADER}: {wrong}"))),
             Err(Refusal("invalid bridge token")),
             "a wrong token is refused as invalid"
         );
         assert_eq!(
-            gate.screen(&head(&format!("{TOKEN_HEADER}: nothex"))),
+            screen(&gate, &head(&format!("{TOKEN_HEADER}: nothex"))),
             Err(Refusal("malformed bridge token")),
             "a malformed token is refused as malformed"
         );
@@ -246,9 +229,12 @@ mod tests {
     fn an_origin_header_is_refused_even_anonymously() {
         let (gate, token) = gated();
         assert_eq!(
-            gate.screen(&head(&format!(
-                "Origin: https://evil.example\r\n{TOKEN_HEADER}: {token}"
-            ))),
+            screen(
+                &gate,
+                &head(&format!(
+                    "Origin: https://evil.example\r\n{TOKEN_HEADER}: {token}"
+                ))
+            ),
             Err(Refusal("cross-origin requests are refused")),
             "an origin header is refused even with a valid token"
         );
@@ -256,11 +242,11 @@ mod tests {
         let (anon, minted) = LocalGate::new("127.0.0.1:7777".to_owned(), true);
         assert!(minted.is_none(), "anonymous mode mints no token");
         assert!(
-            anon.screen(&head("Content-Length: 0")).is_ok(),
+            screen(&anon, &head("Content-Length: 0")).is_ok(),
             "anonymous mode still serves a plain client"
         );
         assert_eq!(
-            anon.screen(&head("Origin: https://evil.example")),
+            screen(&anon, &head("Origin: https://evil.example")),
             Err(Refusal("cross-origin requests are refused")),
             "an origin header is refused in anonymous mode"
         );
@@ -275,7 +261,7 @@ mod tests {
         let rebound =
             format!("POST /message HTTP/1.1\r\nHost: evil.example:7777\r\n{TOKEN_HEADER}: {token}");
         assert_eq!(
-            gate.screen(&rebound),
+            screen(&gate, &rebound),
             Err(Refusal("host does not match the bridge address")),
             "a page on an attacker name could read responses through DNS rebinding"
         );
@@ -284,7 +270,7 @@ mod tests {
         let localhost =
             format!("POST /message HTTP/1.1\r\nHost: localhost:7777\r\n{TOKEN_HEADER}: {token}");
         assert!(
-            gate.screen(&localhost).is_ok(),
+            screen(&gate, &localhost).is_ok(),
             "localhost on the bridge port is accepted"
         );
     }
@@ -294,7 +280,7 @@ mod tests {
         let (gate, token) = gated();
         let none = format!("GET / HTTP/1.1\r\n{TOKEN_HEADER}: {token}");
         assert_eq!(
-            gate.screen(&none),
+            screen(&gate, &none),
             Err(Refusal("exactly one host header is required")),
             "a missing or duplicate Host header can hide a smuggled request"
         );
@@ -302,7 +288,7 @@ mod tests {
             "GET / HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nHost: 127.0.0.1:7777\r\n{TOKEN_HEADER}: {token}"
         );
         assert_eq!(
-            gate.screen(&two),
+            screen(&gate, &two),
             Err(Refusal("exactly one host header is required")),
             "a head with two hosts is refused"
         );
@@ -311,9 +297,76 @@ mod tests {
 
 #[cfg(test)]
 mod properties {
+    use arbitrary::{Result, Unstructured};
     use habilis_network_property::Property;
+    use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue, ORIGIN};
 
+    use super::{LocalGate, TOKEN_HEADER};
     use crate::property_input;
+
+    const AUTHORITY: &str = "127.0.0.1:7777";
+
+    /// 3 of 4 values stay whole, so that enough requests pass the gate.
+    fn sent_header(
+        input: &mut Unstructured<'_>,
+        name: HeaderName,
+        value: &str,
+    ) -> Result<Option<(HeaderName, HeaderValue)>> {
+        let value = if input.ratio(3_u8, 4_u8)? {
+            value.to_owned()
+        } else {
+            property_input::near(input, value)?
+        };
+        // A value that no header can hold never gets to the gate: hyper refuses the request.
+        let value = HeaderValue::from_str(&value).ok();
+        Ok(value.map(|value| (name, value)))
+    }
+
+    /// No headers that the gate accepts have an `Origin`: it refuses each request with one.
+    #[test]
+    fn prop_accepted_headers_have_no_token_and_no_origin() {
+        let (mut accepted, mut with_token) = (0_u32, 0_u32);
+        Property::new(4096).check(|input| {
+            let (gate, token) = LocalGate::new(AUTHORITY.to_owned(), input.arbitrary()?);
+            let token = token.unwrap_or_else(|| "none".to_owned());
+            let token_name = HeaderName::from_static(TOKEN_HEADER);
+            let lines = [
+                (HOST, AUTHORITY),
+                (HOST, "localhost:7777"),
+                (HOST, "evil.example"),
+                (ORIGIN, "https://evil.example"),
+                (token_name.clone(), token.as_str()),
+            ];
+            let mut headers = HeaderMap::new();
+            // 3 of 4 requests start as a client sends them, so that enough pass the gate.
+            let mut sent = Vec::new();
+            if input.int_in_range(0_u8..=3)? > 0 {
+                sent.extend([lines[0].clone(), lines[4].clone()]);
+            }
+            for _ in 0..input.int_in_range(0_u8..=2)? {
+                sent.push(input.choose(&lines)?.clone());
+            }
+            for (name, value) in sent {
+                headers.extend(sent_header(input, name, value)?);
+            }
+            let had_token = headers.contains_key(&token_name);
+
+            if gate.screen(&mut headers).is_ok() {
+                accepted += 1;
+                with_token += u32::from(had_token);
+                assert!(!headers.contains_key(ORIGIN), "a page got through");
+                assert!(
+                    !headers.contains_key(&token_name),
+                    "the origin would read it"
+                );
+            }
+            Ok(())
+        });
+
+        let floor = property_input::REACH_FLOOR;
+        assert!(accepted >= floor, "too few requests passed: {accepted}");
+        assert!(with_token >= floor, "too few had a token: {with_token}");
+    }
 
     #[test]
     fn prop_no_token_text_panics_the_decoder() {

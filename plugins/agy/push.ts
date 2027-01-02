@@ -192,7 +192,7 @@ export class Pusher {
         await sleep(RETRY_MS);
         continue;
       }
-      await this.deps.cli(this.bin, ackArgs(target, batch.through), ACK_TIMEOUT_MS, signal);
+      await this.deps.cli(this.bin, ackArgs(target, batch), ACK_TIMEOUT_MS, signal);
     }
   }
 }
